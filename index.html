@@ -215,6 +215,18 @@
   .bannerlink.over{border-color:var(--bad);background:#fff5f5}
   .warn code{background:#fff;padding:1px 5px;border:1px solid #e0b4b4}
   .linkbtn{display:block;text-decoration:none;color:inherit}
+  .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+  .cal .dow{text-align:center;font-size:11px;letter-spacing:.1em;color:var(--mut)}
+  .cal button.day{min-height:54px;padding:6px 2px;display:flex;flex-direction:column;align-items:center;gap:5px;background:#fff;color:var(--ink);border:1px solid var(--line);font-size:13px;letter-spacing:0;text-transform:none}
+  .cal button.day.today{outline:2px solid var(--ink);outline-offset:-2px}
+  .cal button.day[aria-pressed="true"]{background:var(--ink);color:#fff}
+  .cal .dots{display:flex;gap:3px;align-items:center;min-height:7px}
+  .cal .dots i{width:7px;height:7px;background:var(--ink)}
+  .cal .dots i.d{background:#9a9a9a}
+  .cal button.day[aria-pressed="true"] .dots i{background:#fff}
+  .cal .dots b{font-size:10px;line-height:1}
+  label.achk{display:flex;gap:12px;align-items:center;padding:12px;border:1px solid var(--line);margin:0 0 6px;background:#fff;text-transform:none;letter-spacing:0;font-size:14px;cursor:pointer}
+  label.achk input{width:24px;height:24px;flex:none;margin:0}
   .hide{display:none!important}
 
   /* ---------- sticker printing ---------- */
@@ -257,6 +269,7 @@
   <a href="#/labels"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 18h2"/></svg>Labels</a>
   <a href="#/setup"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>Setup</a>
   <a href="#/team"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14c2.5 0 4 2 4 5"/></svg>Team</a>
+  <a href="#/jobs"><svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="12"/><path d="M9 8V4h6v4M3 14h18"/></svg>Jobs</a>
 </nav>
 <div id="toasts" class="noprint" aria-live="polite"></div>
 
@@ -366,7 +379,7 @@ function updateTabs() {
   wsBtn.classList.toggle('hide', !show); if (show) wsBtn.textContent = S.ws.name;
   document.body.classList.toggle('has-tabs', show);
   const h = (location.hash && location.hash !== '#') ? location.hash : '#/';
-  const hh = h.startsWith('#/type/') ? '#/setup' : (h === '#/due' || h === '#/properties' || h === '#/dashboard') ? '#/' : h;
+  const hh = h.startsWith('#/job') ? '#/jobs' : h.startsWith('#/type/') ? '#/setup' : (h === '#/due' || h === '#/properties' || h === '#/dashboard') ? '#/' : h;
   tabs.querySelectorAll('a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === hh));
 }
 
@@ -519,7 +532,7 @@ function fmtField(f, v) {
   return String(v);
 }
 // Add / edit a field definition inside `host`. `done` runs after saving.
-function openFieldForm(host, typeId, existing, done) {
+function openFieldForm(host, typeId, existing, done, alt) {
   const f = existing || { label: '', kind: 'text', unit: '', options: [] };
   host.innerHTML = `
     <div class="panel">
@@ -548,18 +561,356 @@ function openFieldForm(host, typeId, existing, done) {
     const row = { label, kind, unit: kind === 'number' ? (host.querySelector('#fu').value.trim() || null) : null, options };
     let error;
     if (existing) ({ error } = await sb.from('field_defs').update(row).eq('id', existing.id));
+    else if (alt) ({ error } = await alt.insert(row));
     else {
       const pos = S.fields.filter(x => x.type_id === typeId).length;
       ({ error } = await sb.from('field_defs').insert({ ...row, type_id: typeId, workspace_id: S.ws.id, position: pos }));
     }
     if (error) return setErr(error.message, 'ferr');
     toast(existing ? 'Field saved' : 'Field added');
-    await loadMeta(); host.innerHTML = ''; done && done();
+    await (alt ? alt.reload() : loadMeta()); host.innerHTML = ''; done && done();
   });
 }
 
 // ---------- Routing ----------
 window.addEventListener('hashchange', () => { window.scrollTo(0, 0); route(); });
+// ====== Jobs (private to the signed-in user) ======
+const JOB_STATUS = { planned: 'Planned', in_progress: 'In progress', done: 'Done' };
+const money = n => (n === null || n === undefined || n === '') ? '—' : '$' + Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const todayYmd = () => dayKey(new Date());
+const addDaysYmd = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return dayKey(d); };
+const diffDaysYmd = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / DAY);
+const shortD = s => s ? new Date(s + 'T00:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' }) : '';
+const jobDates = j => !j.start_date ? 'No date' : (j.end_date && j.end_date !== j.start_date ? shortD(j.start_date) + ' → ' + shortD(j.end_date) : shortD(j.start_date));
+const jobRef = j => j.completed_on || j.end_date || j.start_date;
+
+async function loadJobs() {
+  const J = S.jobs = { types: [], fields: [], list: [], assets: {}, comp: {}, error: null };
+  const [t, f, j, a] = await Promise.all([
+    sb.from('job_types_gm').select('*').order('name'),
+    sb.from('job_fields_gm').select('*').order('position'),
+    fetchAll(() => sb.from('jobs_gm').select('*').order('id')),
+    fetchAll(() => sb.from('job_assets_gm').select('*').order('job_id').order('component_id'))]);
+  const err = t.error || f.error || j.error || a.error;
+  if (err) { J.error = err.message; return J; }
+  J.types = t.data || []; J.fields = f.data || []; J.list = j.data || [];
+  (a.data || []).forEach(x => (J.assets[x.job_id] ??= []).push(x.component_id));
+  const ids = [...new Set((a.data || []).map(x => x.component_id))];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data } = await sb.from('components').select('id,name,tag,workspace_id').in('id', ids.slice(i, i + 100));
+    (data || []).forEach(c => { J.comp[c.id] = c; });
+  }
+  return J;
+}
+function jobMoney(list) {
+  const t = todayYmd(), m = t.slice(0, 7); let pending = 0, pendingN = 0, paidMonth = 0; const old = [];
+  list.forEach(j => {
+    const a = Number(j.amount || 0);
+    if (j.payment_status === 'pending' && a > 0) { pending += a; pendingN++; const ref = jobRef(j); if (ref && diffDaysYmd(ref, t) > 30) old.push(j); }
+    if (j.payment_status === 'paid' && a > 0 && (j.paid_on || '').slice(0, 7) === m) paidMonth += a;
+  });
+  return { pending, pendingN, paidMonth, old };
+}
+const jobsSetupCard = () => { app.innerHTML = `<div class="pagehead"><h2>Jobs</h2></div><div class="card warn"><h2>One setup step left</h2><p>In Supabase, open <b>SQL Editor</b>, paste <code>jobs.sql</code> and run it once. Then reload.</p></div>`; };
+
+async function renderJobs() {
+  const f = S.jobsUi ??= { view: 'list', filter: 'all', q: '', month: todayYmd().slice(0, 7), day: todayYmd() };
+  app.innerHTML = `<div class="pagehead"><h2>Jobs</h2><span class="count">Private</span></div>` + skeleton(3);
+  const J = await loadJobs();
+  if (location.hash !== '#/jobs') return;
+  if (J.error) return jobsSetupCard();
+  const wsName = Object.fromEntries(S.workspaces.map(w => [w.id, w.name]));
+  const typeName = Object.fromEntries(J.types.map(t => [t.id, t.name]));
+  const mny = jobMoney(J.list);
+  const item = j => {
+    const n = (J.assets[j.id] || []).length;
+    const old = mny.old.includes(j);
+    const meta = [typeName[j.job_type_id], wsName[j.workspace_id], jobDates(j), n ? n + ' asset' + (n > 1 ? 's' : '') : ''].filter(Boolean).map(esc).join(' · ');
+    return `<a class="item" href="#/job/${j.id}"><div class="t"><b>${esc(j.title)}</b><span class="mut">${meta}</span></div>
+      <span style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="tag" style="margin:0">${JOB_STATUS[j.status]}</span>${j.amount != null ? `<span class="due ${j.payment_status === 'pending' ? (old ? 'over' : 'soon') : ''}">${money(j.amount)} ${j.payment_status === 'paid' ? 'paid' : 'pending'}</span>` : ''}</span></a>`;
+  };
+  const matches = j => {
+    if (f.filter === 'active' && j.status === 'done') return false;
+    if (f.filter === 'done' && j.status !== 'done') return false;
+    if (f.filter === 'unpaid' && !(j.payment_status === 'pending' && Number(j.amount || 0) > 0)) return false;
+    const q = f.q.trim().toLowerCase();
+    return !q || [j.title, typeName[j.job_type_id], wsName[j.workspace_id]].some(x => String(x || '').toLowerCase().includes(q));
+  };
+  const cover = (j, key) => j.start_date && j.start_date <= key && key <= (j.end_date || j.start_date);
+  const body = () => {
+    const rows = J.list.filter(matches);
+    if (f.view === 'cal') {
+      const [Y, M] = f.month.split('-').map(Number), first = new Date(Y, M - 1, 1), dim = new Date(Y, M, 0).getDate(), t = todayYmd();
+      const cells = Array(first.getDay()).fill('<span></span>');
+      for (let d = 1; d <= dim; d++) {
+        const key = `${Y}-${String(M).padStart(2, '0')}-${String(d).padStart(2, '0')}`, js = rows.filter(j => cover(j, key));
+        cells.push(`<button type="button" class="day ${key === t ? 'today' : ''}" data-day="${key}" aria-pressed="${key === f.day}" aria-label="${key}, ${js.length} jobs">${d}<span class="dots">${js.slice(0, 3).map(j => `<i class="${j.status === 'done' ? 'd' : ''}"></i>`).join('')}${js.length > 3 ? '<b>+</b>' : ''}</span></button>`);
+      }
+      const dayJobs = f.day ? rows.filter(j => cover(j, f.day)) : [];
+      return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><button type="button" class="sec sm" id="cprev" aria-label="Previous month">←</button><b>${first.toLocaleDateString([], { month: 'long', year: 'numeric' })}</b><button type="button" class="sec sm" id="cnext" aria-label="Next month">→</button></div>
+        <div class="cal">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => `<span class="dow">${x}</span>`).join('')}${cells.join('')}</div></div>
+        ${f.day ? `<h3 style="margin:14px 0 8px;font-size:12px;letter-spacing:.14em;text-transform:uppercase">${new Date(f.day + 'T00:00:00').toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })}</h3>
+        ${dayJobs.map(item).join('') || '<div class="card mut" style="text-align:center">No jobs this day.</div>'}
+        <button type="button" class="sec" id="cnew" style="width:100%">＋ New job on this day</button>` : ''}`;
+    }
+    if (!J.list.length) return '<div class="card empty"><h2>No jobs yet</h2><p>Jobs are your own private work log: dates, payment, linked property and assets. Nobody else can see them.</p></div>';
+    const active = rows.filter(j => j.status !== 'done').sort((a, b) => (a.start_date || '9999').localeCompare(b.start_date || '9999'));
+    const done = rows.filter(j => j.status === 'done').sort((a, b) => (jobRef(b) || '').localeCompare(jobRef(a) || ''));
+    const grp = (label, g) => g.length ? `<h3 style="margin:18px 0 8px;font-size:12px;letter-spacing:.14em;text-transform:uppercase">${label} (${g.length})</h3>${g.map(item).join('')}` : '';
+    return grp('Active', active) + grp('Done', done) + (rows.length ? '' : '<div class="card mut" style="text-align:center">No jobs match.</div>');
+  };
+  app.innerHTML = `
+    <div class="pagehead"><h2>Jobs</h2><span class="count">Private</span></div>
+    <button type="button" id="jnew" style="width:100%;margin-bottom:12px">＋ New job</button>
+    <div class="card hero"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center">
+      ${[['Pending', money(mny.pending)], ['Paid this month', money(mny.paidMonth)], ['Unpaid 30+ days', mny.old.length]].map(([l, v]) => `<div><div class="big">${v}</div><div class="mut" style="margin-top:6px;text-transform:uppercase;letter-spacing:.1em;font-size:11px">${l}</div></div>`).join('')}</div></div>
+    <div class="chips" id="jview" style="margin-bottom:10px">${[['list', 'List'], ['cal', 'Calendar']].map(([k, l]) => `<button type="button" class="chip" data-v="${k}" aria-pressed="${f.view === k}">${l}</button>`).join('')}</div>
+    <div class="chips" id="jfilt" style="margin-bottom:10px">${[['all', 'All'], ['active', 'Active'], ['done', 'Done'], ['unpaid', 'Unpaid']].map(([k, l]) => `<button type="button" class="chip" data-f="${k}" aria-pressed="${f.filter === k}">${l}</button>`).join('')}</div>
+    <input id="jq" type="search" placeholder="Search jobs…" value="${esc(f.q)}" style="margin-bottom:12px">
+    <div id="jbody"></div>`;
+  const draw = () => {
+    document.getElementById('jbody').innerHTML = body();
+    const $ = id => document.getElementById(id);
+    document.querySelectorAll('#jview .chip').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === f.view));
+    document.querySelectorAll('#jfilt .chip').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === f.filter));
+    const shift = n => { const [Y, M] = f.month.split('-').map(Number); f.month = dayKey(new Date(Y, M - 1 + n, 1)).slice(0, 7); f.day = null; draw(); };
+    if ($('cprev')) { $('cprev').onclick = () => shift(-1); $('cnext').onclick = () => shift(1); }
+    if ($('cnew')) $('cnew').onclick = () => { f.newStart = f.day; location.hash = '#/job/new'; };
+    document.querySelectorAll('#jbody [data-day]').forEach(b => b.onclick = () => { f.day = b.dataset.day; draw(); });
+  };
+  document.getElementById('jnew').onclick = () => { f.newStart = null; location.hash = '#/job/new'; };
+  document.getElementById('jview').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { f.view = b.dataset.v; draw(); } };
+  document.getElementById('jfilt').onclick = e => { const b = e.target.closest('[data-f]'); if (b) { f.filter = b.dataset.f; draw(); } };
+  document.getElementById('jq').oninput = e => { f.q = e.target.value; draw(); };
+  draw();
+}
+
+async function renderJob(id) {
+  const isNew = id === 'new';
+  app.innerHTML = `<div class="pagehead"><h2>${isNew ? 'New job' : 'Job'}</h2><a class="count" href="#/jobs">← Jobs</a></div>` + skeleton(3);
+  const J = await loadJobs();
+  if (!location.hash.startsWith('#/job/')) return;
+  if (J.error) return jobsSetupCard();
+  const j0 = isNew ? null : J.list.find(x => x.id === id);
+  if (!isNew && !j0) { app.innerHTML = `<div class="pagehead"><h2>Job</h2><a class="count" href="#/jobs">← Jobs</a></div><div class="card empty"><h2>Job not found</h2><p>It may have been deleted.</p></div>`; return; }
+  const $ = i => document.getElementById(i);
+  const ui = S.jobsUi ??= {};
+  const startDefault = isNew && ui.newStart ? ui.newStart : todayYmd(); ui.newStart = null;
+  const base = j0 ? { title: j0.title, type: j0.job_type_id || '', ws: j0.workspace_id || '', assets: [...(J.assets[id] || [])], status: j0.status, start: j0.start_date || '', dur: j0.duration_days || '', end: j0.end_date || '', done_on: j0.completed_on || '', pay: j0.payment_status, amount: j0.amount ?? '', paid_on: j0.paid_on || '', mat: j0.materials_cost ?? '', notes: j0.notes || '', custom: { ...(j0.custom || {}) }, log: true }
+    : { title: '', type: '', ws: S.ws ? S.ws.id : '', assets: [], status: 'planned', start: startDefault, dur: 1, end: startDefault, done_on: '', pay: 'pending', amount: '', paid_on: '', mat: '', notes: '', custom: {}, log: true };
+  const dkey = 'mqr_draft_job_' + id, dr = drafts.get(dkey);
+  const st = dr ? { ...base, ...dr } : base; delete st.ts; st.custom = { ...(st.custom || {}) };
+  const known = { ...J.comp }, cache = {}, wtypes = {};
+  const chips = (attr, opts, cur) => opts.map(([k, l]) => `<button type="button" class="chip" ${attr}="${k}" aria-pressed="${k === cur}">${l}</button>`).join('');
+
+  const pull = () => {
+    const set = (k, i) => { const e = $(i); if (e) st[k] = e.value; };
+    set('title', 'jt'); set('type', 'jty'); set('ws', 'jws'); set('start', 'jstart'); set('dur', 'jdur'); set('end', 'jend'); set('done_on', 'jdone');
+    set('amount', 'jamt'); set('paid_on', 'jpaid'); set('mat', 'jmat'); set('notes', 'jnotes');
+    const lg = $('jlogc'); if (lg) st.log = lg.checked;
+    const cf = $('jcf'); if (cf) cf.querySelectorAll('[data-f]').forEach(el => {
+      const fid = el.dataset.f, k = el.dataset.k; let v = el.value;
+      if (v === '') { delete st.custom[fid]; return; }
+      st.custom[fid] = k === 'number' ? Number(v) : k === 'bool' ? v === 'true' : v;
+    });
+  };
+  let dt;
+  const keep = () => { clearTimeout(dt); dt = setTimeout(() => { if (!$('jf')) return; pull(); drafts.set(dkey, st); }, 250); };
+
+  app.innerHTML = `
+    <div class="pagehead"><h2>${isNew ? 'New job' : 'Job'}</h2><a class="count" href="#/jobs">← Jobs</a></div>
+    <div id="jroot">${dr ? '<div class="card mut">Restored your unsaved changes.</div>' : ''}
+    <div class="card" id="jf">
+      <label for="jt">Job title</label><input id="jt" value="${esc(st.title)}" placeholder="e.g. Faucet replacement" autocomplete="off">
+      <label for="jty">Job type</label>
+      <div class="row"><select id="jty" style="flex:1"></select><button type="button" class="sec sm" id="jtynew">+ New type</button></div>
+      <div id="jtyhost"></div><div id="jcf"></div><div id="jafbtn"></div><div id="jafhost"></div>
+    </div>
+    <div class="card"><h2>Where</h2>
+      <label for="jws">Property</label>
+      <div class="row"><select id="jws" style="flex:1"></select><button type="button" class="sec sm" id="jwsnew">+ New property</button></div>
+      <div id="jwshost"></div>
+      <label>Assets</label><div id="jas"></div><div id="jashost"></div>
+    </div>
+    <div class="card"><h2>When</h2>
+      <label>Status</label><div class="chips" id="jst">${chips('data-st', Object.entries(JOB_STATUS), st.status)}</div>
+      <label for="jstart">Start date</label><input id="jstart" type="date" value="${esc(st.start)}">
+      <label for="jdur">Duration (days)</label><input id="jdur" type="number" min="1" max="3650" inputmode="numeric" value="${esc(st.dur)}">
+      <label for="jend">End date</label><input id="jend" type="date" value="${esc(st.end)}">
+      <div id="jdonewrap"><label for="jdone">Completed on</label><input id="jdone" type="date" value="${esc(st.done_on || todayYmd())}"></div>
+    </div>
+    <div class="card"><h2>Money <span class="mut" style="font-size:12px">(private, only you see this)</span></h2>
+      <label>Payment</label><div class="chips" id="jpay">${chips('data-pay', [['pending', 'Pending'], ['paid', 'Paid']], st.pay)}</div>
+      <label for="jamt">Amount ($)</label><input id="jamt" type="number" step="0.01" min="0" inputmode="decimal" value="${esc(st.amount)}">
+      <div id="jpaidwrap"><label for="jpaid">Paid on</label><input id="jpaid" type="date" value="${esc(st.paid_on || todayYmd())}"></div>
+      <label for="jmat">Materials cost ($, optional)</label><input id="jmat" type="number" step="0.01" min="0" inputmode="decimal" value="${esc(st.mat)}">
+      <p class="mut" id="jprofit" style="margin:10px 0 0"></p>
+    </div>
+    <div class="card">
+      <label for="jnotes">Notes</label><textarea id="jnotes">${esc(st.notes)}</textarea>
+      <div id="jlog"></div>
+      <div class="err" id="err"></div>
+      <div class="row" style="margin-top:12px"><button id="jsave">${isNew ? 'Create job' : 'Save job'}</button>${isNew ? '' : '<button type="button" class="sec" id="jdel">Delete</button>'}</div>
+    </div></div>`;
+
+  // --- sections ---
+  const drawTypes = () => { $('jty').innerHTML = '<option value="">— none —</option>' + J.types.map(t => `<option value="${t.id}" ${t.id === st.type ? 'selected' : ''}>${esc(t.name)}</option>`).join(''); };
+  const drawWs = () => { $('jws').innerHTML = '<option value="">— none —</option>' + S.workspaces.map(w => `<option value="${w.id}" ${w.id === st.ws ? 'selected' : ''}>${esc(w.name)}</option>`).join(''); };
+  const drawCF = () => {
+    pull();
+    const defs = J.fields.filter(x => x.job_type_id === st.type);
+    $('jcf').innerHTML = !st.type ? '' : defs.map(x => `<label>${esc(x.label)}${x.kind === 'number' && x.unit ? ` (${esc(x.unit)})` : ''}</label>${fieldInput(x, st.custom[x.id])}`).join('');
+    $('jafbtn').innerHTML = st.type ? '<button type="button" class="sec sm" id="jaddf" style="margin-top:12px">+ Add field</button>' : '';
+    const b = $('jaddf');
+    if (b) b.onclick = () => openFieldForm($('jafhost'), st.type, null, drawCF, {
+      insert: row => sb.from('job_fields_gm').insert({ ...row, job_type_id: st.type, position: J.fields.filter(x => x.job_type_id === st.type).length }),
+      reload: async () => { const r = await sb.from('job_fields_gm').select('*').order('position'); if (!r.error) J.fields = r.data || []; } });
+  };
+  const loadAssets = async ws => {
+    if (!ws) return [];
+    if (!cache[ws]) {
+      const r = await fetchAll(() => sb.from('components').select('id,name,tag,type_id,workspace_id').eq('workspace_id', ws).order('name').order('id'));
+      cache[ws] = r.data || []; cache[ws].forEach(c => { known[c.id] = c; });
+    }
+    return cache[ws];
+  };
+  let aq = '';
+  const drawAssets = async () => {
+    const host = $('jas'); if (!host) return;
+    if (!st.ws && !st.assets.length) { host.innerHTML = '<p class="mut" style="margin:0">Pick a property to choose its assets.</p>'; return; }
+    host.innerHTML = '<div class="mut">Loading assets…</div>';
+    const list = await loadAssets(st.ws);
+    if (!$('jas')) return;
+    const q = aq.trim().toLowerCase();
+    const shown = list.filter(c => !q || (c.name + ' ' + (c.tag || '')).toLowerCase().includes(q));
+    const sel = st.assets.map(a => known[a]).filter(Boolean);
+    host.innerHTML = `
+      ${sel.length ? `<div class="chips" id="jasel" style="margin-bottom:10px">${sel.map(c => `<button type="button" class="chip" data-rm="${c.id}" aria-pressed="true">${esc(c.tag ? c.tag + ' ' : '')}${esc(c.name)} ✕</button>`).join('')}</div>` : ''}
+      ${st.ws ? `${list.length > 8 ? `<input id="jaq" type="search" placeholder="Search assets…" value="${esc(aq)}" style="margin-bottom:8px">` : ''}
+      <div style="max-height:260px;overflow:auto">${shown.slice(0, 60).map(c => `<label class="achk"><input type="checkbox" data-a="${c.id}" ${st.assets.includes(c.id) ? 'checked' : ''}><span>${c.tag ? `<b>${esc(c.tag)}</b> ` : ''}${esc(c.name)}</span></label>`).join('') || `<p class="mut" style="margin:0">${list.length ? 'No assets match.' : 'No assets in this property yet.'}</p>`}
+      ${shown.length > 60 ? '<p class="mut">Showing 60. Search to narrow down.</p>' : ''}</div>
+      <button type="button" class="sec sm" id="jasnew" style="margin-top:10px">+ New asset</button>` : ''}`;
+    const aqEl = $('jaq'); if (aqEl) aqEl.oninput = e => { aq = e.target.value; const pos = e.target.selectionStart; drawAssets().then(() => { const n = $('jaq'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }); };
+    host.querySelectorAll('[data-a]').forEach(cb => cb.onchange = () => { const a = cb.dataset.a; st.assets = cb.checked ? [...new Set([...st.assets, a])] : st.assets.filter(x => x !== a); keep(); drawAssets(); drawLog(); });
+    host.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { st.assets = st.assets.filter(x => x !== b.dataset.rm); keep(); drawAssets(); drawLog(); });
+    if ($('jasnew')) $('jasnew').onclick = openNewAsset;
+  };
+  const drawLog = () => {
+    const box = $('jlog'); if (!box) return;
+    if (st.status !== 'done' || !st.assets.length) { box.innerHTML = ''; return; }
+    box.innerHTML = j0 && j0.history_logged ? '<p class="mut">Already added to the assets’ maintenance history.</p>'
+      : `<label class="achk" style="margin-top:12px"><input type="checkbox" id="jlogc" ${st.log ? 'checked' : ''}><span>Add this job to the history of the ${st.assets.length} linked asset${st.assets.length > 1 ? 's' : ''}</span></label>`;
+    const c = $('jlogc'); if (c) c.onchange = keep;
+  };
+  const syncVis = () => {
+    $('jdonewrap').classList.toggle('hide', st.status !== 'done');
+    $('jpaidwrap').classList.toggle('hide', st.pay !== 'paid');
+    const a = $('jamt').value, m = $('jmat').value;
+    $('jprofit').textContent = a !== '' && m !== '' ? `Profit after materials: ${money(Number(a) - Number(m))}` : '';
+    drawLog();
+  };
+
+  // --- inline creators ---
+  $('jtynew').onclick = () => {
+    $('jtyhost').innerHTML = `<div class="panel"><label for="ntn">New job type</label><input id="ntn" placeholder="e.g. Plumbing, Painting, Install" autocomplete="off"><div class="err" id="tyerr"></div><div class="row"><button type="button" id="ntsave">Add type</button><button type="button" class="sec" id="ntcancel">Cancel</button></div></div>`;
+    $('ntn').focus(); $('ntcancel').onclick = () => { $('jtyhost').innerHTML = ''; };
+    $('ntsave').onclick = ev => busy(ev.currentTarget, async () => {
+      const name = $('ntn').value.trim(); if (!name) return setErr('Give the type a name', 'tyerr');
+      const { data, error } = await sb.from('job_types_gm').insert({ name }).select().single();
+      if (error) return setErr(/duplicate|unique/i.test(error.message) ? 'You already have a type with that name' : error.message, 'tyerr');
+      pull(); J.types.push(data); st.type = data.id; $('jtyhost').innerHTML = ''; drawTypes(); drawCF(); keep();
+    });
+  };
+  $('jwsnew').onclick = () => {
+    $('jwshost').innerHTML = `<div class="panel"><label for="nwn">New property name</label><input id="nwn" placeholder="e.g. Maple St house" autocomplete="off">
+      <label for="nwk">Type</label><select id="nwk"><option value="">— not set —</option>${Object.entries(PROP_KIND).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+      <div class="err" id="wserr"></div><div class="row"><button type="button" id="nwsave">Create property</button><button type="button" class="sec" id="nwcancel">Cancel</button></div></div>`;
+    $('nwn').focus(); $('nwcancel').onclick = () => { $('jwshost').innerHTML = ''; };
+    $('nwsave').onclick = ev => busy(ev.currentTarget, async () => {
+      const name = $('nwn').value.trim(); if (!name) return setErr('Enter a name', 'wserr');
+      const { data, error } = await sb.rpc('create_workspace', { p_name: name });
+      if (error) return setErr(error.message, 'wserr');
+      const kind = $('nwk').value;
+      if (kind) await sb.from('workspaces').update({ kind }).eq('id', data);
+      pull(); await loadWorkspaces();
+      st.ws = data; $('jwshost').innerHTML = ''; drawWs(); aq = ''; drawAssets(); keep(); toast('Property created');
+    });
+  };
+  async function openNewAsset() {
+    if (!st.ws) return;
+    if (!wtypes[st.ws]) { const r = await sb.from('component_types').select('*').eq('workspace_id', st.ws).order('name'); wtypes[st.ws] = r.data || []; }
+    $('jashost').innerHTML = `<div class="panel"><label for="nan">New asset name</label><input id="nan" placeholder="e.g. Kitchen faucet" autocomplete="off">
+      <label for="nat">Type</label><select id="nat"><option value="">— no type —</option>${wtypes[st.ws].map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>
+      <div class="err" id="aerr"></div><div class="row"><button type="button" id="nasave">Add asset</button><button type="button" class="sec" id="nacancel">Cancel</button></div></div>`;
+    $('nan').focus(); $('nacancel').onclick = () => { $('jashost').innerHTML = ''; };
+    $('nasave').onclick = ev => busy(ev.currentTarget, async () => {
+      const name = $('nan').value.trim(), typeId = $('nat').value;
+      if (!name && !typeId) return setErr('Enter a name or pick a type', 'aerr');
+      let tag = null;
+      if (typeId) { const { data: tg, error: te } = await sb.rpc('allocate_tags', { p_type_id: typeId, p_count: 1 }); if (te) return setErr(te.message, 'aerr'); tag = tg[0]; }
+      const num = tag ? tag.split('-').pop() : '', tn = (wtypes[st.ws].find(t => t.id === typeId) || {}).name || 'Asset';
+      const nm = name ? ((tag && !/\d$/.test(name)) ? `${name} ${num}` : name) : `${tn} ${num}`;
+      const { data, error } = await sb.from('components').insert({ workspace_id: st.ws, name: nm, tag, type_id: typeId || null, custom: {} }).select('id,name,tag,type_id,workspace_id').single();
+      if (error) return setErr(error.message, 'aerr');
+      known[data.id] = data; (cache[st.ws] ||= []).push(data); cache[st.ws].sort((a, b) => a.name.localeCompare(b.name));
+      st.assets = [...new Set([...st.assets, data.id])]; $('jashost').innerHTML = ''; drawAssets(); drawLog(); keep(); toast('Asset added');
+    });
+  }
+
+  // --- wiring ---
+  drawTypes(); drawWs(); drawCF(); drawAssets(); syncVis();
+  $('jty').onchange = () => { pull(); drawCF(); keep(); };
+  $('jws').onchange = () => { pull(); aq = ''; drawAssets(); keep(); };
+  const syncEnd = () => { const s = $('jstart').value, d = parseInt($('jdur').value, 10); if (s && d >= 1) $('jend').value = addDaysYmd(s, d - 1); };
+  $('jstart').onchange = () => { syncEnd(); const s = $('jstart').value, e = $('jend').value; if (s && e && e >= s && !$('jdur').value) $('jdur').value = diffDaysYmd(s, e) + 1; keep(); };
+  $('jdur').oninput = () => { syncEnd(); keep(); };
+  $('jend').onchange = () => { const s = $('jstart').value, e = $('jend').value; if (s && e) $('jdur').value = Math.max(1, diffDaysYmd(s, e) + 1); keep(); };
+  $('jst').onclick = e => { const b = e.target.closest('[data-st]'); if (!b) return; pull(); st.status = b.dataset.st; $('jst').querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', x === b)); if (st.status === 'done' && !$('jdone').value) $('jdone').value = todayYmd(); syncVis(); keep(); };
+  $('jpay').onclick = e => { const b = e.target.closest('[data-pay]'); if (!b) return; pull(); st.pay = b.dataset.pay; $('jpay').querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', x === b)); syncVis(); keep(); };
+  const onAny = e => { if (e.target.id === 'jamt' || e.target.id === 'jmat') syncVis(); keep(); };
+  $('jroot').addEventListener('input', onAny); $('jroot').addEventListener('change', onAny);
+  $('jsave').onclick = ev => busy(ev.currentTarget, async () => {
+    pull(); setErr('');
+    const title = st.title.trim(); if (!title) return setErr('Give the job a title');
+    if (st.start && st.end && st.end < st.start) return setErr('The end date is before the start date');
+    const num = v => v === '' || v === null || v === undefined ? null : Number(v);
+    if ((num(st.amount) ?? 0) < 0 || (num(st.mat) ?? 0) < 0) return setErr('Amounts cannot be negative');
+    const fieldIds = new Set(J.fields.filter(x => x.job_type_id === st.type).map(x => x.id));
+    const custom = Object.fromEntries(Object.entries(st.custom).filter(([k]) => fieldIds.has(k)));
+    const row = { title, job_type_id: st.type || null, workspace_id: st.ws || null, status: st.status,
+      start_date: st.start || null, duration_days: st.dur ? Math.max(1, parseInt(st.dur, 10)) : null, end_date: st.end || null,
+      completed_on: st.status === 'done' ? (st.done_on || todayYmd()) : null,
+      payment_status: st.pay, amount: num(st.amount), paid_on: st.pay === 'paid' ? (st.paid_on || todayYmd()) : null,
+      materials_cost: num(st.mat), notes: st.notes.trim() || null, custom };
+    let jobId = id;
+    if (isNew) {
+      const { data, error } = await sb.from('jobs_gm').insert(row).select('id').single();
+      if (error) return setErr(error.message);
+      jobId = data.id;
+    } else {
+      const { error } = await sb.from('jobs_gm').update(row).eq('id', id);
+      if (error) return setErr(error.message);
+    }
+    const before = J.assets[jobId] || [], add = st.assets.filter(a => !before.includes(a)), rem = before.filter(a => !st.assets.includes(a));
+    if (rem.length) { const { error } = await sb.from('job_assets_gm').delete().eq('job_id', jobId).in('component_id', rem); if (error) return setErr(error.message); }
+    if (add.length) { const { error } = await sb.from('job_assets_gm').insert(add.map(a => ({ job_id: jobId, component_id: a }))); if (error) return setErr(error.message); }
+    let msg = 'Job saved';
+    if (st.status === 'done' && st.assets.length && st.log && !(j0 && j0.history_logged)) {
+      const recs = st.assets.map(a => known[a]).filter(c => c && c.workspace_id).map(c => ({ component_id: c.id, workspace_id: c.workspace_id, type: guessType(title), description: 'Job: ' + title, performed_at: new Date((row.completed_on || todayYmd()) + 'T12:00:00').toISOString() }));
+      const { error } = recs.length ? await sb.from('records').insert(recs) : { error: null };
+      if (error) toast('Job saved, but the history was not added: ' + friendlyErr(error.message), true);
+      else { await sb.from('jobs_gm').update({ history_logged: true }).eq('id', jobId); msg = `Job saved · added to ${recs.length} asset history`; }
+    }
+    drafts.del(dkey); clearTimeout(dt); toast(msg); location.hash = '#/jobs';
+  });
+  if ($('jdel')) $('jdel').onclick = ev => busy(ev.currentTarget, async () => {
+    if (!confirm('Delete this job? Records already added to asset history stay.')) return;
+    const { error } = await sb.from('jobs_gm').delete().eq('id', id);
+    if (error) return setErr(error.message);
+    drafts.del(dkey); toast('Job deleted'); location.hash = '#/jobs';
+  });
+}
+
 async function route() {
   document.body.classList.remove('sheet-open', 'has-logbar');
   updateTabs();
@@ -570,6 +921,8 @@ async function route() {
   if ((m = h.match(/^#\/join\/([^/]+)$/))) return renderInvite(decodeURIComponent(m[1]));
   if (h === '#/profile') return renderProfile();
   if (h === '#/batch') return renderBatch();
+  if (h === '#/jobs') return renderJobs();
+  if ((m = h.match(/^#\/job\/(new|[0-9a-f-]{36})$/i))) return renderJob(m[1].toLowerCase());
   if (!S.workspaces.length) return renderWorkspaceSetup();
   if (h === '#/properties') return renderProperties();
   if (h === '#/new') return renderNew();
@@ -1070,6 +1423,7 @@ async function renderDashboard() {
     <div class="card hero"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center">
       ${[['Today', nToday], ['7 days', n7], ['30 days', n30]].map(([l, v]) => `<div><div class="big">${v}</div><div class="mut" style="margin-top:6px;text-transform:uppercase;letter-spacing:.1em;font-size:11px">${l}</div></div>`).join('')}</div>
       <p class="mut" style="margin:10px 0 0;text-align:center">Maintenance records you logged, in every property.</p></div>
+    <div class="card" id="djobs"></div>
     <div class="card" id="dneed"><h2>Needs attention</h2><div class="mut">Checking your properties…</div></div>
     <div class="card" id="dchart"></div>
     <div class="card" id="dtype"></div><div class="card" id="dws"></div>
@@ -1078,6 +1432,14 @@ async function renderDashboard() {
         <span class="mut">${c ? (c.tag ? `<span class="tag line" style="font-weight:700">${esc(c.tag)}</span>` : '') + esc(c.name) : 'Deleted asset'} · <span style="white-space:nowrap">${esc(wsName[r.workspace_id] || '')}</span> · <span style="white-space:nowrap">${ago(r.performed_at)}</span></span></div><span class="tag">${esc(r.type || '')}</span></a>`; }).join('') || '<div class="mut">No records yet. Log your first one from any asset.</div>'}
     </div>`;
   draw();
+  fetchAll(() => sb.from('jobs_gm').select('id,title,amount,payment_status,status,start_date,end_date,completed_on,paid_on').order('id')).then(r => {
+    const box = document.getElementById('djobs'); if (!box || r.error || !r.data.length || location.hash !== '#/dashboard') return;
+    const m = jobMoney(r.data);
+    box.innerHTML = `<h2>Jobs <span class="mut" style="font-size:12px">(private)</span></h2>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center">${[['Pending', money(m.pending)], ['Paid this month', money(m.paidMonth)], ['Unpaid 30+ days', m.old.length]].map(([l, v]) => `<div><div class="big" style="font-size:24px">${v}</div><div class="mut" style="margin-top:6px;text-transform:uppercase;letter-spacing:.1em;font-size:11px">${l}</div></div>`).join('')}</div>
+      ${m.old.slice(0, 3).map(j => `<a class="item" href="#/job/${j.id}" style="margin-top:10px"><div class="t"><b>${esc(j.title)}</b><span class="mut">Unpaid since ${esc(shortD(jobRef(j)))}</span></div><span class="due over">${money(j.amount)}</span></a>`).join('')}
+      <a class="item" href="#/jobs" style="margin-top:10px"><div class="t"><b>All jobs</b></div><span class="arrow">→</span></a>`;
+  });
   const counts = await loadPropCounts();
   const box = document.getElementById('dneed'); if (!box || location.hash !== '#/dashboard') return;
   if (!counts) { box.innerHTML = '<h2>Needs attention</h2><div class="mut">Run tasks.sql in Supabase to track recurring tasks.</div>'; return; }
