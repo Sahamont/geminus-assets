@@ -1524,6 +1524,7 @@ async function renderComponent(id, afterJoin = false) {
         <button class="sec" onclick="window.print()">Full page</button>
         <button class="sec" id="edit">Edit</button>
         <button class="sec" id="clone">Add another like this</button>
+        <button class="sec" id="copyasset">Copy link for NFC tag</button>
         ${isOwner ? '<button class="bad" id="del">Delete</button>' : ''}
       </div>
     </div>
@@ -1602,6 +1603,11 @@ async function renderComponent(id, afterJoin = false) {
     });
   });
   document.getElementById('edit').onclick = () => renderEdit(c);
+  document.getElementById('copyasset').onclick = async () => {
+    const u = compUrl(c.id);
+    try { await navigator.clipboard.writeText(u); toast('Asset link copied. Only signed-in team members can open it.'); }
+    catch { prompt('Copy this asset link:', u); }
+  };
   document.getElementById('clone').onclick = () => renderComponentForm(null, c);
   const redoC = () => renderComponent(id);
   const showLogFor = () => {
