@@ -227,6 +227,22 @@
   .cal .dots b{font-size:10px;line-height:1}
   label.achk{display:flex;gap:12px;align-items:center;padding:12px;border:1px solid var(--line);margin:0 0 6px;background:#fff;text-transform:none;letter-spacing:0;font-size:14px;cursor:pointer}
   label.achk input{width:24px;height:24px;flex:none;margin:0}
+  .report{background:#fff;border:1px solid var(--line);padding:18px;font-size:12px;line-height:1.45;color:#000}
+  .report h1{font-family:var(--display);font-size:24px;margin:4px 0 8px;text-transform:uppercase;letter-spacing:.02em}
+  .report h2{font-size:14px;letter-spacing:.14em;text-transform:uppercase;margin:20px 0 6px;padding-bottom:4px;border-bottom:3px solid #000}
+  .report h3.rg{font-size:12px;letter-spacing:.1em;text-transform:uppercase;margin:16px 0 0;padding:4px 8px;background:#eee;break-after:avoid}
+  .report .rbrand{font-size:11px;letter-spacing:.2em;text-transform:uppercase}
+  .report .rmeta,.report .rmut{color:#555;font-size:11px}
+  .report table{width:100%;border-collapse:collapse;margin:6px 0 10px}
+  .report th,.report td{text-align:left;padding:4px 6px;border-bottom:1px solid #bbb;vertical-align:top;font-size:11px}
+  .report th{text-transform:uppercase;letter-spacing:.08em;font-size:10px;border-bottom:2px solid #000}
+  .report .ov{font-weight:900;text-transform:uppercase;border:2px solid #000;padding:0 4px;white-space:nowrap}
+  .report .ra{break-inside:avoid;border-top:1px solid #000;padding-top:8px;margin-top:12px}
+  .report .rah{font-size:13px}
+  .report .rkv{display:flex;flex-wrap:wrap;gap:4px 16px;margin:4px 0;font-size:11px}
+  .report .rprop+.rprop{break-before:page}
+  .report tr{break-inside:avoid}
+  @media (max-width:600px){.report{padding:10px}.report table{display:block;overflow-x:auto}}
   .hide{display:none!important}
 
   /* ---------- sticker printing ---------- */
@@ -245,6 +261,8 @@
     main{max-width:none;padding:0!important}
     .card{border:0;padding:0}
     #app>*{animation:none}
+    .report{border:0;padding:0}
+    .report .rprop+.rprop{break-before:page}
   }
   @media (prefers-reduced-motion:reduce){
     *,*::before,*::after{animation-duration:.001ms!important;animation-delay:0s!important;transition-duration:.001ms!important}
@@ -379,7 +397,7 @@ function updateTabs() {
   wsBtn.classList.toggle('hide', !show); if (show) wsBtn.textContent = S.ws.name;
   document.body.classList.toggle('has-tabs', show);
   const h = (location.hash && location.hash !== '#') ? location.hash : '#/';
-  const hh = h.startsWith('#/job') ? '#/jobs' : h.startsWith('#/type/') ? '#/setup' : (h === '#/due' || h === '#/properties' || h === '#/dashboard') ? '#/' : h;
+  const hh = h.startsWith('#/job') ? '#/jobs' : h.startsWith('#/type/') ? '#/setup' : (h === '#/due' || h === '#/properties' || h === '#/dashboard' || h === '#/reports') ? '#/' : h;
   tabs.querySelectorAll('a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === hh));
 }
 
@@ -911,6 +929,177 @@ async function renderJob(id) {
   });
 }
 
+// ====== Reports (PDF via the browser's Save as PDF) ======
+const REP_DEFAULT = () => ({ scope: S.ws ? S.ws.id : 'all', comp: null, compName: '', range: '90', from: '', to: '',
+  inc: { summary: true, attention: true, assets: true, details: true, tasks: true, logs: true, author: true },
+  overdueOnly: false, withRecs: false, type: '', group: 'location' });
+const natCmp = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+const repDay = v => new Date(v).toLocaleDateString([], { dateStyle: 'medium' });
+const repKey = o => JSON.stringify([o.scope, o.comp, o.range, o.from, o.to]);
+
+async function gatherReport(o) {
+  const orig = S.ws, data = [];
+  const wss = S.workspaces.filter(w => o.scope === 'all' || w.id === o.scope);
+  let from = null, to = null;
+  if (o.range === 'custom') { if (o.from) from = new Date(o.from + 'T00:00:00'); if (o.to) to = new Date(o.to + 'T23:59:59'); }
+  else if (o.range !== 'all') from = new Date(Date.now() - (o.range === 'year' ? 365 : +o.range) * DAY);
+  try {
+    for (const w of wss) {
+      S.ws = w; await loadMembers(); await loadMeta(); await loadTasks();
+      const cr = await fetchAll(() => sb.from('components').select('*').eq('workspace_id', w.id).order('name').order('id'));
+      if (cr.error) throw new Error(cr.error.message);
+      S.components = cr.data;
+      const comps = o.comp ? cr.data.filter(c => c.id === o.comp) : cr.data;
+      const rr = await fetchAll(() => { let q = sb.from('records').select('id,component_id,type,description,performed_at,performed_by,author_name').eq('workspace_id', w.id); if (from) q = q.gte('performed_at', from.toISOString()); if (to) q = q.lte('performed_at', to.toISOString()); return q.order('id'); });
+      if (rr.error) throw new Error(rr.error.message);
+      const by = {}; rr.data.forEach(r => (by[r.component_id] ??= []).push(r));
+      const taskError = S.taskError;
+      const items = comps.map(c => {
+        const t = c.type_id ? typeById(c.type_id) : null;
+        const defs = c.type_id ? S.fields.filter(f => f.type_id === c.type_id) : [];
+        return {
+          c, tn: t ? t.name : (c.category || ''), loc: c.location_id ? locPath(c.location_id) : (c.location || ''),
+          details: defs.map(f => [f.label, fmtField(f, c.custom?.[f.id])]).filter(x => x[1] !== '—'),
+          tasks: taskError ? [] : tasksFor(c).out.map(r => { const st = taskState(c, r); return { title: r.eff.title, every: r.eff.interval_days, last: st.last, due: st.due, days: st.days }; }).sort((a, b) => a.days - b.days),
+          recs: (by[c.id] || []).sort((a, b) => +new Date(b.performed_at) - +new Date(a.performed_at))
+            .map(r => ({ ...r, who: S.members[r.performed_by]?.display_name || r.author_name || 'Former member' }))
+        };
+      });
+      data.push({ w, items, taskError });
+    }
+  } finally {
+    S.ws = orig; if (orig) { await loadMembers(); await loadMeta(); }
+  }
+  return data;
+}
+
+function reportHtml(R, o) {
+  const inc = o.inc, now = new Date();
+  const rangeTxt = o.range === 'all' ? 'All time' : o.range === 'custom' ? `${o.from || 'start'} to ${o.to || 'today'}` : o.range === 'year' ? 'Last 12 months' : `Last ${o.range} days`;
+  const keep = it => (!o.type || it.tn === o.type) && (!o.overdueOnly || it.tasks.some(t => t.days < 0)) && (!o.withRecs || it.recs.length);
+  const sets = R.data.map(p => ({ ...p, items: p.items.filter(keep) }));
+  const allItems = sets.flatMap(p => p.items.map(it => ({ ...it, ws: p.w.name })));
+  const stat = items => ({ assets: items.length, over: items.reduce((n, it) => n + it.tasks.filter(t => t.days < 0).length, 0),
+    soon: items.reduce((n, it) => n + it.tasks.filter(t => t.days >= 0 && t.days <= 30).length, 0), recs: items.reduce((n, it) => n + it.recs.length, 0) });
+  const tot = stat(allItems);
+  const scopeName = o.scope === 'all' ? 'All properties' : (sets[0] ? sets[0].w.name : '');
+  const title = o.comp ? 'Asset report' : 'Maintenance report';
+  const label = it => (it.c.tag ? `<b>${esc(it.c.tag)}</b> ` : '') + esc(it.c.name);
+  let h = `<div class="rhead"><div class="rbrand">Geminus Assets</div><h1>${title}</h1>
+    <div class="rmeta"><b>${esc(o.comp ? (sets[0]?.items[0]?.c.name || R.compName || '') + ' · ' + scopeName : scopeName)}</b><br>Period: ${esc(rangeTxt)} · Generated ${esc(repDay(now))} · Prepared by ${esc(myDisplayName() || '')}</div></div>`;
+  if (inc.summary) {
+    h += `<h2>Summary</h2><table><tr><th>${o.scope === 'all' && !o.comp ? 'Property' : ''}</th><th>Assets</th><th>Overdue tasks</th><th>Due in 30 days</th><th>Records</th></tr>`
+      + (o.scope === 'all' && !o.comp ? sets.map(p => { const s = stat(p.items); return `<tr><td>${esc(p.w.name)}</td><td>${s.assets}</td><td>${s.over}</td><td>${s.soon}</td><td>${s.recs}</td></tr>`; }).join('') + `<tr><td><b>Total</b></td><td><b>${tot.assets}</b></td><td><b>${tot.over}</b></td><td><b>${tot.soon}</b></td><td><b>${tot.recs}</b></td></tr>`
+        : `<tr><td></td><td>${tot.assets}</td><td>${tot.over}</td><td>${tot.soon}</td><td>${tot.recs}</td></tr>`) + '</table>';
+    if (sets.some(p => p.taskError)) h += '<p class="rmut">Recurring tasks are not set up yet (run tasks.sql), so task counts show 0.</p>';
+  }
+  if (inc.attention) {
+    const rows = allItems.flatMap(it => it.tasks.filter(t => t.days < 0).map(t => ({ it, t }))).sort((a, b) => a.t.days - b.t.days);
+    h += `<h2>Needs attention</h2>` + (rows.length ? `<table><tr><th>Asset</th>${o.scope === 'all' && !o.comp ? '<th>Property</th>' : ''}<th>Task</th><th>Overdue</th></tr>${rows.slice(0, 100).map(({ it, t }) => `<tr><td>${label(it)}</td>${o.scope === 'all' && !o.comp ? `<td>${esc(it.ws)}</td>` : ''}<td>${esc(t.title)}</td><td><span class="ov">${-t.days} d</span></td></tr>`).join('')}</table>${rows.length > 100 ? `<p class="rmut">+ ${rows.length - 100} more</p>` : ''}` : '<p class="rmut">No overdue tasks.</p>');
+  }
+  if (inc.assets) {
+    const deep = inc.details || inc.tasks || inc.logs;
+    sets.forEach(p => {
+      if (!p.items.length) { h += `<section class="rprop"><h2>${esc(p.w.name)}</h2><p class="rmut">No assets match the chosen filters.</p></section>`; return; }
+      const items = [...p.items].sort((a, b) => o.group === 'type' ? (!a.tn - !b.tn) || natCmp(a.tn, b.tn) || natCmp(a.c.name, b.c.name) : o.group === 'location' ? (!a.loc - !b.loc) || natCmp(a.loc, b.loc) || natCmp(a.c.name, b.c.name) : natCmp(a.c.name, b.c.name));
+      h += `<section class="rprop"><h2>${esc(p.w.name)}${p.w.kind && PROP_KIND[p.w.kind] ? ` <span class="rmut">· ${esc(PROP_KIND[p.w.kind])}</span>` : ''}</h2>`;
+      if (!deep) {
+        h += `<table><tr><th>Asset</th><th>Type</th><th>Location</th></tr>${items.map(it => `<tr><td>${label(it)}</td><td>${esc(it.tn)}</td><td>${esc(it.loc)}</td></tr>`).join('')}</table></section>`; return;
+      }
+      let last = null;
+      items.forEach(it => {
+        const g = o.group === 'type' ? (it.tn || 'No type') : o.group === 'location' ? (it.loc || 'No location') : null;
+        if (g !== null && g !== last) { h += `<h3 class="rg">${esc(g)}</h3>`; last = g; }
+        h += `<div class="ra"><div class="rah">${label(it)}${it.tn ? ` <span class="rmut">· ${esc(it.tn)}</span>` : ''}</div>`;
+        if (o.group !== 'location' && it.loc) h += `<div class="rmut">${esc(it.loc)}</div>`;
+        if (inc.details && it.details.length) h += `<div class="rkv">${it.details.map(([k, v]) => `<span><b>${esc(k)}:</b> ${esc(v)}</span>`).join('')}</div>`;
+        if (inc.tasks) {
+          const ts = o.overdueOnly ? it.tasks.filter(t => t.days < 0) : it.tasks;
+          h += ts.length ? `<table><tr><th>Recurring task</th><th>Every</th><th>Last done</th><th>Next due</th></tr>${ts.map(t => `<tr><td>${esc(t.title)}</td><td>${t.every} d</td><td>${t.last ? esc(repDay(t.last)) : 'Never'}</td><td>${t.days < 0 ? `<span class="ov">Overdue ${-t.days} d</span>` : esc(repDay(t.due)) + ` (in ${t.days} d)`}</td></tr>`).join('')}</table>` : '<div class="rmut">No recurring tasks.</div>';
+        }
+        if (inc.logs) {
+          h += it.recs.length ? `<table><tr><th>Date</th><th>Type</th><th>Description</th>${inc.author ? '<th>By</th>' : ''}</tr>${it.recs.map(r => `<tr><td>${esc(repDay(r.performed_at))}</td><td>${esc(r.type || '')}</td><td>${esc(r.description || '')}</td>${inc.author ? `<td>${esc(r.who)}</td>` : ''}</tr>`).join('')}</table>` : '<div class="rmut">No records in this period.</div>';
+        }
+        h += '</div>';
+      });
+      h += '</section>';
+    });
+  }
+  return h;
+}
+
+async function renderReports() {
+  const o = S.rep ??= REP_DEFAULT();
+  S.repData = null;
+  app.innerHTML = `<div class="pagehead"><h2>Reports</h2><a class="count" href="#/properties">← Properties</a></div>` + skeleton(3);
+  const tn = await sb.from('component_types').select('name');
+  const typeNames = [...new Set((tn.data || []).map(x => x.name))].sort(natCmp);
+  if (!location.hash.startsWith('#/reports')) return;
+  const $ = id => document.getElementById(id);
+  const chk = (id, label, on, sub) => `<label class="achk" ${sub ? 'style="margin-left:22px"' : ''}><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
+  app.innerHTML = `
+    <div class="pagehead noprint"><h2>Reports</h2><a class="count" href="#/properties">← Properties</a></div>
+    <div class="noprint">
+    <div class="card"><h2>Scope</h2>
+      <select id="rscope" aria-label="Property"><option value="all">All properties</option>${S.workspaces.map(w => `<option value="${w.id}" ${w.id === o.scope ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
+      ${o.comp ? `<div class="chips" style="margin-top:10px"><button type="button" class="chip" id="rcomp" aria-pressed="true">Only asset: ${esc(o.compName || 'selected')} ✕</button></div>` : ''}
+    </div>
+    <div class="card"><h2>Period (for records)</h2>
+      <div class="chips" id="rrange">${[['30', '30 days'], ['90', '90 days'], ['year', '12 months'], ['all', 'All time'], ['custom', 'Custom']].map(([k, l]) => `<button type="button" class="chip" data-r="${k}" aria-pressed="${k === o.range}">${l}</button>`).join('')}</div>
+      <div id="rcustom" class="${o.range === 'custom' ? '' : 'hide'}"><label for="rfrom">From</label><input id="rfrom" type="date" value="${esc(o.from)}"><label for="rto">To</label><input id="rto" type="date" value="${esc(o.to)}"></div>
+    </div>
+    <div class="card"><h2>Include</h2>
+      ${chk('i_summary', 'Summary (counts)', o.inc.summary)}${chk('i_attention', 'Needs attention (overdue tasks)', o.inc.attention)}${chk('i_assets', 'Assets', o.inc.assets)}
+      ${chk('i_details', 'Asset details and fields', o.inc.details, 1)}${chk('i_tasks', 'Recurring tasks and status', o.inc.tasks, 1)}${chk('i_logs', 'Maintenance records', o.inc.logs, 1)}
+      ${chk('i_author', 'Show who did the work', o.inc.author)}
+    </div>
+    <div class="card"><h2>Filters and layout</h2>
+      <label for="rtype">Asset type</label><select id="rtype"><option value="">All types</option>${typeNames.map(n => `<option ${n === o.type ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+      ${chk('f_over', 'Only assets with overdue tasks', o.overdueOnly)}${chk('f_recs', 'Only assets with records in the period', o.withRecs)}
+      <label for="rgroup">Group assets by</label><select id="rgroup">${[['location', 'Location'], ['type', 'Asset type'], ['none', 'Name (no groups)']].map(([k, l]) => `<option value="${k}" ${k === o.group ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    </div>
+    <div class="err" id="err"></div>
+    <div class="row"><button id="rbuild">Build report</button><button class="sec hide" id="rpdf">Save as PDF</button></div>
+    <p class="mut" id="rhint" style="margin:10px 0 0">After building, tap Save as PDF. On a phone, choose Share, then Save to Files.</p>
+    </div>
+    <div id="rep" style="margin-top:16px"></div>`;
+  const pull = () => {
+    o.scope = $('rscope').value; o.from = $('rfrom').value; o.to = $('rto').value;
+    Object.assign(o.inc, { summary: $('i_summary').checked, attention: $('i_attention').checked, assets: $('i_assets').checked, details: $('i_details').checked, tasks: $('i_tasks').checked, logs: $('i_logs').checked, author: $('i_author').checked });
+    o.type = $('rtype').value; o.overdueOnly = $('f_over').checked; o.withRecs = $('f_recs').checked; o.group = $('rgroup').value;
+    ['i_details', 'i_tasks', 'i_logs'].forEach(i => { $(i).disabled = !o.inc.assets; });
+  };
+  const show = () => {
+    const R = S.repData;
+    if (!R || R.key !== repKey(o)) { $('rep').innerHTML = ''; $('rpdf').classList.add('hide'); if (R) $('rhint').textContent = 'Options changed. Tap Build report to refresh.'; return; }
+    $('rep').innerHTML = `<div class="report">${reportHtml(R, o)}</div>`; $('rpdf').classList.remove('hide');
+    $('rhint').textContent = 'After building, tap Save as PDF. On a phone, choose Share, then Save to Files.';
+  };
+  const build = () => busy($('rbuild'), async () => {
+    setErr(''); pull();
+    if (!o.inc.assets && !o.inc.summary && !o.inc.attention) return setErr('Choose at least one section to include');
+    if (o.range === 'custom' && o.from && o.to && o.to < o.from) return setErr('The end date is before the start date');
+    try { S.repData = { key: repKey(o), data: await gatherReport(o), compName: o.compName }; }
+    catch (e) { return setErr(e.message); }
+    show();
+    $('rep').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  pull();
+  $('rscope').onchange = () => { if (o.comp && $('rscope').value !== o.scope) { o.comp = null; o.compName = ''; const c = $('rcomp'); if (c) c.remove(); } pull(); show(); };
+  $('rrange').onclick = e => { const b = e.target.closest('[data-r]'); if (!b) return; o.range = b.dataset.r; $('rrange').querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', x === b)); $('rcustom').classList.toggle('hide', o.range !== 'custom'); pull(); show(); };
+  document.querySelectorAll('.noprint input,.noprint select').forEach(el => { if (el.id !== 'rscope') el.addEventListener('change', () => { pull(); show(); }); });
+  if ($('rcomp')) $('rcomp').onclick = () => { o.comp = null; o.compName = ''; $('rcomp').remove(); pull(); show(); };
+  $('rbuild').onclick = build;
+  $('rpdf').onclick = () => {
+    const prev = document.title, nm = (o.comp ? (o.compName || 'Asset') : (o.scope === 'all' ? 'All properties' : (S.workspaces.find(w => w.id === o.scope)?.name || 'Property')));
+    document.title = `Report - ${nm} - ${dayKey(new Date())}`;
+    const back = () => { document.title = prev; window.removeEventListener('afterprint', back); };
+    window.addEventListener('afterprint', back); window.print(); setTimeout(back, 60000);
+  };
+  show();
+  if (o.auto) { o.auto = false; build(); }
+}
+
 async function route() {
   document.body.classList.remove('sheet-open', 'has-logbar');
   updateTabs();
@@ -922,6 +1111,7 @@ async function route() {
   if (h === '#/profile') return renderProfile();
   if (h === '#/batch') return renderBatch();
   if (h === '#/jobs') return renderJobs();
+  if (h === '#/reports') return renderReports();
   if ((m = h.match(/^#\/job\/(new|[0-9a-f-]{36})$/i))) return renderJob(m[1].toLowerCase());
   if (!S.workspaces.length) return renderWorkspaceSetup();
   if (h === '#/properties') return renderProperties();
@@ -1050,6 +1240,7 @@ async function renderProperties() {
   const recent = lastWs.recent();
   app.innerHTML = `
     <div class="pagehead"><h2>Properties</h2><a class="count" href="#/dashboard">My activity →</a></div>
+    <a class="item" href="#/reports"><div class="t"><b>Reports</b><span class="mut">PDF reports for one property or all of them</span></div><span class="arrow">→</span></a>
     <div class="row" style="align-items:stretch;gap:8px;margin-bottom:12px">
       <div class="search" style="flex:1;margin:0"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
         <input id="pq" type="search" placeholder="Search properties…" autocomplete="off" value="${esc(f.q)}"></div>
@@ -1420,6 +1611,7 @@ async function renderDashboard() {
   };
   app.innerHTML = `
     <div class="pagehead"><h2>Dashboard</h2><span class="count">My activity</span></div>
+    <a class="item" href="#/reports"><div class="t"><b>Reports</b><span class="mut">PDF reports for one property or all of them</span></div><span class="arrow">→</span></a>
     <div class="card hero"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center">
       ${[['Today', nToday], ['7 days', n7], ['30 days', n30]].map(([l, v]) => `<div><div class="big">${v}</div><div class="mut" style="margin-top:6px;text-transform:uppercase;letter-spacing:.1em;font-size:11px">${l}</div></div>`).join('')}</div>
       <p class="mut" style="margin:10px 0 0;text-align:center">Maintenance records you logged, in every property.</p></div>
@@ -1525,6 +1717,7 @@ async function renderComponent(id, afterJoin = false) {
         <button class="sec" id="edit">Edit</button>
         <button class="sec" id="clone">Add another like this</button>
         <button class="sec" id="copyasset">Copy link for NFC tag</button>
+        <button class="sec" id="areport">Report for this asset</button>
         ${isOwner ? '<button class="bad" id="del">Delete</button>' : ''}
       </div>
     </div>
@@ -1603,6 +1796,7 @@ async function renderComponent(id, afterJoin = false) {
     });
   });
   document.getElementById('edit').onclick = () => renderEdit(c);
+  document.getElementById('areport').onclick = () => { S.rep = { ...REP_DEFAULT(), scope: c.workspace_id, comp: c.id, compName: c.name, range: 'all', auto: true }; location.hash = '#/reports'; };
   document.getElementById('copyasset').onclick = async () => {
     const u = compUrl(c.id);
     try { await navigator.clipboard.writeText(u); toast('Asset link copied. Only signed-in team members can open it.'); }
