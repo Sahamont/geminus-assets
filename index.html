@@ -46,6 +46,8 @@
   main{max-width:760px;margin:0 auto;padding:18px 14px}
   h2{font-family:var(--display);font-weight:400;text-transform:uppercase;letter-spacing:.03em;font-size:18px;margin:0 0 10px;line-height:1.15}
   h2.big{font-size:24px}
+  .back{display:inline-flex;align-items:center;min-height:44px;margin:-6px 0 0;font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--ink);text-decoration:none}
+  .back:active{opacity:.6}
   .pagehead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:2px 0 12px}
   .pagehead h2{margin:0;font-size:22px}
   .count{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--mut)}
@@ -705,12 +707,12 @@ async function renderJobs() {
 
 async function renderJob(id) {
   const isNew = id === 'new';
-  app.innerHTML = `<div class="pagehead"><h2>${isNew ? 'New job' : 'Job'}</h2><a class="count" href="#/jobs">← Jobs</a></div>` + skeleton(3);
+  app.innerHTML = `${backLink('#/jobs', [])}<div class="pagehead"><h2>${isNew ? 'New job' : 'Job'}</h2></div>` + skeleton(3);
   const J = await loadJobs();
   if (!location.hash.startsWith('#/job/')) return;
   if (J.error) return jobsSetupCard();
   const j0 = isNew ? null : J.list.find(x => x.id === id);
-  if (!isNew && !j0) { app.innerHTML = `<div class="pagehead"><h2>Job</h2><a class="count" href="#/jobs">← Jobs</a></div><div class="card empty"><h2>Job not found</h2><p>It may have been deleted.</p></div>`; return; }
+  if (!isNew && !j0) { app.innerHTML = `${backLink('#/jobs', [])}<div class="pagehead"><h2>Job</h2></div><div class="card empty"><h2>Job not found</h2><p>It may have been deleted.</p></div>`; return; }
   const $ = i => document.getElementById(i);
   const ui = S.jobsUi ??= {};
   const startDefault = isNew && ui.newStart ? ui.newStart : todayYmd(); ui.newStart = null;
@@ -736,7 +738,7 @@ async function renderJob(id) {
   const keep = () => { clearTimeout(dt); dt = setTimeout(() => { if (!$('jf')) return; pull(); drafts.set(dkey, st); }, 250); };
 
   app.innerHTML = `
-    <div class="pagehead"><h2>${isNew ? 'New job' : 'Job'}</h2><a class="count" href="#/jobs">← Jobs</a></div>
+    ${backLink('#/jobs', [])}<div class="pagehead"><h2>${isNew ? 'New job' : 'Job'}</h2></div>
     <div id="jroot">${dr ? '<div class="card mut">Restored your unsaved changes.</div>' : ''}
     <div class="card" id="jf">
       <label for="jt">Job title</label><input id="jt" value="${esc(st.title)}" placeholder="e.g. Faucet replacement" autocomplete="off">
@@ -1031,14 +1033,14 @@ function reportHtml(R, o) {
 async function renderReports() {
   const o = S.rep ??= REP_DEFAULT();
   S.repData = null;
-  app.innerHTML = `<div class="pagehead"><h2>Reports</h2><a class="count" href="#/properties">← Properties</a></div>` + skeleton(3);
+  app.innerHTML = `${backLink('#/properties', ['#/dashboard', '#/c/'])}<div class="pagehead"><h2>Reports</h2></div>` + skeleton(3);
   const tn = await sb.from('component_types').select('name');
   const typeNames = [...new Set((tn.data || []).map(x => x.name))].sort(natCmp);
   if (!location.hash.startsWith('#/reports')) return;
   const $ = id => document.getElementById(id);
   const chk = (id, label, on, sub) => `<label class="achk" ${sub ? 'style="margin-left:22px"' : ''}><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
   app.innerHTML = `
-    <div class="pagehead noprint"><h2>Reports</h2><a class="count" href="#/properties">← Properties</a></div>
+    ${backLink('#/properties', ['#/dashboard', '#/c/'])}<div class="pagehead noprint"><h2>Reports</h2></div>
     <div class="noprint">
     <div class="card"><h2>Scope</h2>
       <select id="rscope" aria-label="Property"><option value="all">All properties</option>${S.workspaces.map(w => `<option value="${w.id}" ${w.id === o.scope ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
@@ -1100,11 +1102,27 @@ async function renderReports() {
   if (o.auto) { o.auto = false; build(); }
 }
 
+const HASH_NAMES = { '#/': 'Assets', '#/new': 'New', '#/labels': 'Labels', '#/setup': 'Setup', '#/team': 'Team', '#/jobs': 'Jobs', '#/properties': 'Properties', '#/dashboard': 'Dashboard', '#/due': 'Due', '#/reports': 'Reports', '#/profile': 'Profile' };
+const TAB_HASHES = ['#/', '#/new', '#/labels', '#/setup', '#/team', '#/jobs', '#/properties', '#/dashboard'];
+// Back link shown on every screen that is not one of the six tabs. Goes to the screen you came from when that is
+// one of the allowed ones, otherwise to the default parent. Arriving by NFC tag or a shared link falls back to the default.
+function backLink(def, allow = []) {
+  const p = S.prevHash || '', cur = location.hash;
+  const hit = p !== cur && allow.find(a => p === a || (a.endsWith('/') && a !== '#/' && p.startsWith(a)));
+  const href = hit ? p : def;
+  const label = href.startsWith('#/c/') ? 'Asset' : href.startsWith('#/job/') ? 'Job' : (HASH_NAMES[href] || 'Back');
+  return `<a class="back noprint" href="${href}">← ${label}</a>`;
+}
+document.getElementById('app').addEventListener('click', e => {
+  const a = e.target.closest('a.back');
+  if (a && a.getAttribute('href') === location.hash) { e.preventDefault(); route(); }   // back to the page we are already on the hash of (e.g. leaving the edit form)
+});
 async function route() {
   document.body.classList.remove('sheet-open', 'has-logbar');
   updateTabs();
   if (!S.user) return renderAuth();
   const h = location.hash;
+  if (h !== S.curHash) { S.prevHash = S.curHash || ''; S.curHash = h; }
   let m;
   if ((m = h.match(/^#\/c\/([0-9a-f-]{36})$/i))) return renderComponent(m[1]);
   if ((m = h.match(/^#\/join\/([^/]+)$/))) return renderInvite(decodeURIComponent(m[1]));
@@ -1233,13 +1251,13 @@ async function loadPropCounts() {
 }
 async function renderProperties() {
   const f = S.pf ??= { q: '', chip: 'all' };
-  app.innerHTML = `<div class="pagehead"><h2>Properties</h2></div>` + skeleton(3);
+  app.innerHTML = `${backLink('#/', ['#/dashboard'])}<div class="pagehead"><h2>Properties</h2></div>` + skeleton(3);
   const fr = await sb.from('workspace_favs_gm').select('workspace_id');
   const favOK = !fr.error; S.favs = new Set((fr.data || []).map(x => x.workspace_id));
   let counts = null;
   const recent = lastWs.recent();
   app.innerHTML = `
-    <div class="pagehead"><h2>Properties</h2><a class="count" href="#/dashboard">My activity →</a></div>
+    ${backLink('#/', ['#/dashboard'])}<div class="pagehead"><h2>Properties</h2><a class="count" href="#/dashboard">My activity →</a></div>
     <a class="item" href="#/reports"><div class="t"><b>Reports</b><span class="mut">PDF reports for one property or all of them</span></div><span class="arrow">→</span></a>
     <div class="row" style="align-items:stretch;gap:8px;margin-bottom:12px">
       <div class="search" style="flex:1;margin:0"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
@@ -1387,6 +1405,7 @@ function renderComponentForm(c, seed) {
   let locId = dr ? (locById(dr.loc) ? dr.loc : '') : (c?.location_id || seed?.location_id || (last && locById(last.loc) ? last.loc : ''));
   const custom = { ...(dr ? dr.custom : (c?.custom || seed?.custom || {})) };
   app.innerHTML = `
+    ${editing ? backLink('#/c/' + c.id) : seed ? backLink('#/c/' + seed.id) : ''}
     <div class="pagehead"><h2>${editing ? 'Edit component' : seed ? 'Add another' : 'New component'}</h2></div>
     ${migrationBanner()}
     ${dr ? '<div class="card" id="drbanner" style="display:flex;align-items:center;justify-content:space-between;gap:10px"><span>Restored your unsaved entry.</span><button class="sec sm" id="drdiscard" type="button">Discard</button></div>' : ''}
@@ -1580,7 +1599,7 @@ function hbars(rows) {
 }
 async function renderDashboard() {
   const f = S.dash ??= { days: 30 };
-  app.innerHTML = `<div class="pagehead"><h2>Dashboard</h2><span class="count">My activity</span></div>` + skeleton(4);
+  app.innerHTML = `${backLink('#/properties', ['#/'])}<div class="pagehead"><h2>Dashboard</h2><span class="count">My activity</span></div>` + skeleton(4);
   const since = new Date(Date.now() - 90 * DAY).toISOString();
   const rr = await fetchAll(() => sb.from('records').select('id,workspace_id,component_id,type,description,performed_at').eq('performed_by', S.user.id).gte('performed_at', since).order('id'));
   if (rr.error) { app.innerHTML = `<div class="card"><div class="err">${esc(friendlyErr(rr.error.message))}</div></div>`; return; }
@@ -1610,7 +1629,7 @@ async function renderDashboard() {
     document.getElementById('drange').onclick = e => { const b = e.target.closest('[data-d]'); if (b) { f.days = +b.dataset.d; draw(); } };
   };
   app.innerHTML = `
-    <div class="pagehead"><h2>Dashboard</h2><span class="count">My activity</span></div>
+    ${backLink('#/properties', ['#/'])}<div class="pagehead"><h2>Dashboard</h2><span class="count">My activity</span></div>
     <a class="item" href="#/reports"><div class="t"><b>Reports</b><span class="mut">PDF reports for one property or all of them</span></div><span class="arrow">→</span></a>
     <div class="card hero"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center">
       ${[['Today', nToday], ['7 days', n7], ['30 days', n30]].map(([l, v]) => `<div><div class="big">${v}</div><div class="mut" style="margin-top:6px;text-transform:uppercase;letter-spacing:.1em;font-size:11px">${l}</div></div>`).join('')}</div>
@@ -1644,7 +1663,7 @@ async function renderDashboard() {
 }
 
 async function renderDue() {
-  app.innerHTML = `<div class="pagehead"><h2>Due</h2><a class="count" href="#/">← Assets</a></div>` + skeleton(3);
+  app.innerHTML = `${backLink('#/', ['#/dashboard'])}<div class="pagehead"><h2>Due</h2></div>` + skeleton(3);
   const { data, error } = await sb.from('components').select('*').eq('workspace_id', S.ws.id).order('name');
   if (error) { app.innerHTML = `<div class="card"><div class="err">${esc(friendlyErr(error.message))}</div></div>`; return; }
   S.components = data; await loadTasks();
@@ -1654,7 +1673,7 @@ async function renderDue() {
   const item = x => { const lp = x.c.location_id ? locPath(x.c.location_id) : ''; return `<a class="item" href="#/c/${x.c.id}">
     <div class="t"><b>${esc(x.r.eff.title)}</b><span class="mut">${x.c.tag ? `<span class="tag line" style="font-weight:700">${esc(x.c.tag)}</span>` : ''}${esc(x.c.name)}${lp ? ' · ' + esc(lp) : ''}</span></div>${dueChip(x.days)}</a>`; };
   const later = rows.filter(x => x.days > 30).length;
-  app.innerHTML = `<div class="pagehead"><h2>Due</h2><a class="count" href="#/">← Assets</a></div>
+  app.innerHTML = `${backLink('#/', ['#/dashboard'])}<div class="pagehead"><h2>Due</h2></div>
     ${rows.length ? '' : '<div class="card empty"><h2>No recurring tasks yet</h2><p>Open a component type in Setup and add a recurring task, like “Inspect every 90 days”. It will show up here.</p><button onclick="location.hash=\'#/setup\'">Go to Setup</button></div>'}
     ${groups.map(([label, f]) => { const g = rows.filter(f); return g.length ? `<h3 style="margin:18px 0 8px;font-size:12px;letter-spacing:.14em;text-transform:uppercase">${label} (${g.length})</h3>${g.map(item).join('')}` : ''; }).join('')}
     ${rows.length && !rows.some(x => x.days <= 30) ? '<div class="card mut" style="text-align:center">Nothing due in the next 30 days.</div>' : ''}
@@ -1682,6 +1701,7 @@ async function renderComponent(id, afterJoin = false) {
   const lPath = c.location_id ? locPath(c.location_id) : (c.location || '');
   const defs = c.type_id ? S.fields.filter(f => f.type_id === c.type_id) : [];
   app.innerHTML = `
+    ${backLink('#/', ['#/due', '#/dashboard', '#/labels', '#/jobs', '#/reports', '#/properties'])}
     <div class="card">
       <h2 class="big">${esc(c.name)}</h2>
       <div class="mut">${c.tag ? `<span class="tag line" style="font-weight:700">${esc(c.tag)}</span>` : ''}${tName ? `<span class="tag">${esc(tName)}</span>` : ''}${esc(lPath)}</div>
@@ -2118,7 +2138,7 @@ async function renderType(id) {
   const defs = S.fields.filter(f => f.type_id === id);
   const owner = canManage();
   app.innerHTML = `
-    <div class="pagehead"><h2>${esc(t.name)}</h2><a class="count" href="#/setup">← Setup</a></div>
+    ${backLink('#/setup', [])}<div class="pagehead"><h2>${esc(t.name)}</h2></div>
     <div class="card"><label for="tname" style="margin-top:0">Type name</label>
       <div class="row"><input id="tname" value="${esc(t.name)}"><button class="sec" id="trename">Rename</button></div>
       <div class="err" id="err"></div></div>
@@ -2237,7 +2257,7 @@ function renderProfile() {
   const email = S.user.email || '';
   const current = myDisplayName();
   app.innerHTML = `
-    <div class="pagehead"><h2>Profile</h2></div>
+    ${backLink('#/', TAB_HASHES)}<div class="pagehead"><h2>Profile</h2></div>
     <div class="card">
       <label for="dn" style="margin-top:0">Display name</label>
       <input id="dn" value="${esc(current)}" maxlength="40" autocomplete="name">
