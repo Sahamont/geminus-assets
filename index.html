@@ -1974,7 +1974,7 @@ function renderSetup() {
     await loadMeta(); toast('Type added — now add its fields'); location.hash = '#/type/' + data.id;
   });
   const bl = $('blist'); if (bl) bl.onclick = () => { S.bulk = 'list'; renderSetup(); $('bn')?.focus(); };
-  const bf = $('bfloors'); if (bf) bf.onclick = () => { S.bulk = 'floors'; S.bulkOver = {}; renderSetup(); };
+  const bf = $('bfloors'); if (bf) bf.onclick = () => { S.bulk = 'floors'; S.bulkOver = {}; S.bulkSkip = {}; S.bulkEnd = ''; renderSetup(); };
   if (S.bulk) wireBulk();
   const lad = $('ladd'); if (lad) lad.onclick = () => { S.locEdit = { id: null, parent_id: '' }; S.bulk = null; renderSetup(); };
   app.querySelectorAll('[data-sub]').forEach(b => b.onclick = () => { S.bulk = null; S.locEdit = { id: null, parent_id: b.dataset.sub }; renderSetup(); $('ln')?.focus(); });
@@ -2016,13 +2016,19 @@ function floorNums(f) {
   for (let n = f.first, i = 0; out.length < f.floors && i < 400; n++, i++) if (!skip.has(n)) out.push(n);
   return out;
 }
+const numTest = txt => {
+  const ranges = [];
+  String(txt || '').split(/[ ,;]+/).forEach(t => { const m = t.match(/^(-?\d+)(?:-(\d+))?$/); if (m) { const a = +m[1], b = m[2] !== undefined ? +m[2] : a; ranges.push([Math.min(a, b), Math.max(a, b)]); } });
+  return n => ranges.some(([a, b]) => n >= a && n <= b);
+};
 function floorPlan(f) {
-  const floors = [], rooms = [];
+  const floors = [], rooms = [], gskip = numTest(f.skipEnd);
   floorNums(f).forEach((n, i) => {
     floors.push(floorLabel(n));
-    const count = f.over && f.over[n] !== undefined ? f.over[n] : f.rooms;
+    const count = f.over && f.over[n] !== undefined ? f.over[n] : f.rooms, fskip = numTest(f.skipBy && f.skipBy[n]);
     for (let r = 1; r <= count; r++) {
       const num = f.style === 'floor' ? (Math.abs(n) * 100 + r) : r;
+      if (gskip(r) || fskip(num)) continue;
       rooms.push({ floor: i, name: (f.prefix ? f.prefix.trim() + ' ' : '') + (n < 0 && f.style === 'floor' ? 'B' : '') + num });
     }
   });
@@ -2044,7 +2050,8 @@ function bulkPanel() {
       <div style="flex:1"><label for="br">Usual rooms per floor</label><input id="br" type="number" min="0" max="99" value="10" inputmode="numeric"></div></div>
     <label for="bsk">Skip floor numbers (optional)</label><input id="bsk" placeholder="e.g. 13" inputmode="numeric" autocomplete="off">
     <label>Rooms on each floor</label>
-    <p class="mut" style="margin:0 0 6px">Change any floor that has a different number of rooms.</p>
+    <p class="mut" style="margin:0 0 6px">Rooms counts up from 01 on each floor. Change any floor that has a different number, and list room numbers that do not exist under it.</p>
+    <label for="bge">Skip on every floor (optional)</label><input id="bge" placeholder="e.g. 12 skips 112, 212, 312…" inputmode="numeric" autocomplete="off" value="${esc(S.bulkEnd || '')}">
     <div id="bfl"></div>
     <div class="row"><div style="flex:1"><label for="bx">Room name starts with</label><input id="bx" value="Room" autocomplete="off"></div>
       <div style="flex:1"><label for="bs">Numbering</label><select id="bs"><option value="floor">101, 102… (floor × 100 + n)</option><option value="seq">1, 2, 3… on every floor</option></select></div></div>
@@ -2056,21 +2063,25 @@ function wireBulk() {
   $('bcancel').onclick = () => { S.bulk = null; renderSetup(); };
   const flat = () => ({ floors: Math.max(0, Math.min(60, parseInt($('bf')?.value) || 0)), first: parseInt($('b0')?.value) || 0,
     rooms: Math.max(0, Math.min(99, parseInt($('br')?.value) || 0)), prefix: $('bx')?.value || '', style: $('bs')?.value,
-    skip: ($('bsk')?.value || '').split(/[ ,;]+/).map(x => parseInt(x)).filter(x => !isNaN(x)), over: S.bulkOver || {} });
+    skip: ($('bsk')?.value || '').split(/[ ,;]+/).map(x => parseInt(x)).filter(x => !isNaN(x)), over: S.bulkOver || {},
+    skipEnd: $('bge')?.value || '', skipBy: S.bulkSkip || {} });
   if (S.bulk === 'floors') {
     const prev = () => { const p = floorPlan(flat()); $('bprev').textContent = `Will create ${p.floors.length} floors and ${p.rooms.length} rooms` + (p.rooms[0] ? ` (first room: ${p.rooms[0].name}).` : '.'); };
     const rows = () => {
       const f = flat();
-      $('bfl').innerHTML = floorNums(f).map(n => `<div class="row" style="align-items:center;margin-bottom:6px"><div style="flex:1">${floorLabel(n)}</div>
-        <input type="number" min="0" max="99" inputmode="numeric" data-fl="${n}" aria-label="Rooms on ${floorLabel(n)}" value="${f.over[n] !== undefined ? f.over[n] : f.rooms}" style="flex:0 0 96px;text-align:center"></div>`).join('');
+      $('bfl').innerHTML = floorNums(f).map(n => `<div style="border-top:1px solid var(--line);padding:8px 0"><div class="row" style="align-items:center;margin-bottom:6px"><div style="flex:1"><b>${floorLabel(n)}</b></div>
+        <input type="number" min="0" max="99" inputmode="numeric" data-fl="${n}" aria-label="Rooms on ${floorLabel(n)}" value="${f.over[n] !== undefined ? f.over[n] : f.rooms}" style="flex:0 0 96px;text-align:center"></div>
+        <input data-fs="${n}" aria-label="Room numbers to skip on ${floorLabel(n)}" placeholder="Skip on this floor, e.g. 101-109, 114" autocomplete="off" inputmode="numeric" value="${esc((S.bulkSkip || {})[n] || '')}"></div>`).join('');
       $('bfl').querySelectorAll('[data-fl]').forEach(i => i.oninput = () => {
         const v = Math.max(0, Math.min(99, parseInt(i.value) || 0));
         (S.bulkOver ||= {})[i.dataset.fl] = v; prev();
       });
+      $('bfl').querySelectorAll('[data-fs]').forEach(i => i.oninput = () => { (S.bulkSkip ||= {})[i.dataset.fs] = i.value; prev(); });
       prev();
     };
     ['bf', 'b0', 'br', 'bsk'].forEach(i => $(i).oninput = rows);
     ['bx', 'bs'].forEach(i => $(i).oninput = prev);
+    $('bge').oninput = () => { S.bulkEnd = $('bge').value; prev(); };
     rows();
   }
   $('bgo').onclick = ev => busy(ev.currentTarget, async () => {
@@ -2094,7 +2105,7 @@ function wireBulk() {
       const rr = await sb.from('locations').insert(plan.rooms.map(r => ({ workspace_id: ws, parent_id: idByName[plan.floors[r.floor]], name: r.name, kind: 'space' })));
       if (rr.error) { await loadMeta(); return setErr('Floors were created, but rooms failed: ' + rr.error.message, 'berr'); }
     }
-    S.bulk = null; S.bulkOver = {}; await loadMeta(); toast(`${plan.floors.length} floors, ${plan.rooms.length} rooms created`); renderSetup();
+    S.bulk = null; S.bulkOver = {}; S.bulkSkip = {}; S.bulkEnd = ''; await loadMeta(); toast(`${plan.floors.length} floors, ${plan.rooms.length} rooms created`); renderSetup();
   });
 }
 
