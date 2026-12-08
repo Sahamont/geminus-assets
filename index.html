@@ -2018,14 +2018,32 @@ function renderEdit(c) { renderComponentForm(c); }
 
 // ---------- Print all labels ----------
 async function renderLabels() {
+  const u = S.labelUi ??= { view: 'assets', kind: 'space' };
   app.innerHTML = `<div class="pagehead"><h2>Labels</h2></div>` + skeleton(3);
   const { data } = await sb.from('components').select('id,name,location,location_id,tag').eq('workspace_id', S.ws.id).order('name');
-  app.innerHTML = `
-    <div class="pagehead noprint"><h2>Labels</h2><button class="sm" onclick="window.print()">Print all</button></div>
-    ${(data || []).length ? `<div class="labels">${data.map((c, i) => `
-      <div class="label" style="animation:rise .32s var(--ease) ${Math.min(i, 10) * 35}ms both"><div class="q">${qrSvg(compUrl(c.id))}</div>
-        ${c.tag ? `<div class="tg">${esc(c.tag)}</div>` : ''}<div class="n">${esc(c.name)}</div><div class="mut">${esc(c.location_id ? locPath(c.location_id) : (c.location || ''))}</div></div>`).join('')}</div>`
-      : '<div class="card mut" style="text-align:center">No components yet. Add one first.</div>'}`;
+  const draw = () => {
+    const spaces = S.locations.filter(l => u.kind === 'all' || (u.kind === 'other' ? !['space', 'storey', 'building', 'site'].includes(l.kind) : u.kind === 'space' ? l.kind === 'space' : u.kind === 'storey' ? l.kind === 'storey' : l.kind === 'building' || l.kind === 'site'))
+      .map(l => ({ l, path: locPath(l.id) })).sort((x, y) => natCmp(x.path, y.path));
+    const chip = (attr, k, label, on) => `<button type="button" class="chip" ${attr}="${k}" aria-pressed="${on}">${label}</button>`;
+    const body = u.view === 'assets'
+      ? ((data || []).length ? `<div class="labels">${data.map((c, i) => `
+        <div class="label" style="animation:rise .32s var(--ease) ${Math.min(i, 10) * 35}ms both"><div class="q">${qrSvg(compUrl(c.id))}</div>
+          ${c.tag ? `<div class="tg">${esc(c.tag)}</div>` : ''}<div class="n">${esc(c.name)}</div><div class="mut">${esc(c.location_id ? locPath(c.location_id) : (c.location || ''))}</div></div>`).join('')}</div>`
+        : '<div class="card mut" style="text-align:center">No components yet. Add one first.</div>')
+      : (spaces.length ? `<div class="labels">${spaces.map(({ l, path }, i) => `
+        <div class="label" style="animation:rise .32s var(--ease) ${Math.min(i, 10) * 35}ms both"><div class="q">${qrSvg(spaceUrl(l.id))}</div>
+          <div class="tg">${esc(l.name)}</div><div class="n">${esc(LOC_KIND[l.kind] || 'Space')}</div><div class="mut">${esc(path.includes(' › ') ? path.slice(0, path.lastIndexOf(' › ')) : '')}</div></div>`).join('')}</div>`
+        : '<div class="card mut" style="text-align:center">No locations of this kind yet. Add them in Setup.</div>');
+    app.innerHTML = `
+      <div class="pagehead noprint"><h2>Labels</h2><button class="sm" onclick="window.print()">Print all</button></div>
+      <div class="chips noprint" id="lview" style="margin-bottom:10px">${chip('data-v', 'assets', 'Assets', u.view === 'assets')}${chip('data-v', 'spaces', 'Rooms and floors', u.view === 'spaces')}</div>
+      ${u.view === 'spaces' ? `<div class="chips noprint" id="lkind" style="margin-bottom:10px">${[['space', 'Rooms'], ['storey', 'Floors'], ['building', 'Buildings'], ['other', 'Other'], ['all', 'All']].map(([k, t]) => chip('data-k', k, t, u.kind === k)).join('')}</div>
+        <p class="mut noprint" style="margin:0 0 12px">${spaces.length} label${spaces.length === 1 ? '' : 's'}. Each QR opens that place and its assets for signed-in team members.</p>` : ''}
+      ${body}`;
+    document.getElementById('lview').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { u.view = b.dataset.v; draw(); } };
+    const lk = document.getElementById('lkind'); if (lk) lk.onclick = e => { const b = e.target.closest('[data-k]'); if (b) { u.kind = b.dataset.k; draw(); } };
+  };
+  draw();
 }
 
 // ---------- Setup: locations + component types ----------
