@@ -399,7 +399,7 @@ function updateTabs() {
   wsBtn.classList.toggle('hide', !show); if (show) wsBtn.textContent = S.ws.name;
   document.body.classList.toggle('has-tabs', show);
   const h = (location.hash && location.hash !== '#') ? location.hash : '#/';
-  const hh = h.startsWith('#/job') ? '#/jobs' : h.startsWith('#/type/') ? '#/setup' : (h === '#/due' || h === '#/properties' || h === '#/dashboard' || h === '#/reports') ? '#/' : h;
+  const hh = h.startsWith('#/l/') ? '#/' : h.startsWith('#/job') ? '#/jobs' : h.startsWith('#/type/') ? '#/setup' : (h === '#/due' || h === '#/properties' || h === '#/dashboard' || h === '#/reports') ? '#/' : h;
   tabs.querySelectorAll('a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === hh));
 }
 
@@ -932,12 +932,12 @@ async function renderJob(id) {
 }
 
 // ====== Reports (PDF via the browser's Save as PDF) ======
-const REP_DEFAULT = () => ({ scope: S.ws ? S.ws.id : 'all', comp: null, compName: '', range: '90', from: '', to: '',
+const REP_DEFAULT = () => ({ scope: S.ws ? S.ws.id : 'all', comp: null, compName: '', loc: null, locName: '', range: '90', from: '', to: '',
   inc: { summary: true, attention: true, assets: true, details: true, tasks: true, logs: true, author: true },
   overdueOnly: false, withRecs: false, type: '', group: 'location' });
 const natCmp = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
 const repDay = v => new Date(v).toLocaleDateString([], { dateStyle: 'medium' });
-const repKey = o => JSON.stringify([o.scope, o.comp, o.range, o.from, o.to]);
+const repKey = o => JSON.stringify([o.scope, o.comp, o.loc, o.range, o.from, o.to]);
 
 async function gatherReport(o) {
   const orig = S.ws, data = [];
@@ -951,7 +951,8 @@ async function gatherReport(o) {
       const cr = await fetchAll(() => sb.from('components').select('*').eq('workspace_id', w.id).order('name').order('id'));
       if (cr.error) throw new Error(cr.error.message);
       S.components = cr.data;
-      const comps = o.comp ? cr.data.filter(c => c.id === o.comp) : cr.data;
+      const locIds = o.loc ? locSubtreeIds(o.loc) : null;
+      const comps = o.comp ? cr.data.filter(c => c.id === o.comp) : locIds ? cr.data.filter(c => locIds.has(c.location_id)) : cr.data;
       const rr = await fetchAll(() => { let q = sb.from('records').select('id,component_id,type,description,performed_at,performed_by,author_name').eq('workspace_id', w.id); if (from) q = q.gte('performed_at', from.toISOString()); if (to) q = q.lte('performed_at', to.toISOString()); return q.order('id'); });
       if (rr.error) throw new Error(rr.error.message);
       const by = {}; rr.data.forEach(r => (by[r.component_id] ??= []).push(r));
@@ -985,10 +986,10 @@ function reportHtml(R, o) {
     soon: items.reduce((n, it) => n + it.tasks.filter(t => t.days >= 0 && t.days <= 30).length, 0), recs: items.reduce((n, it) => n + it.recs.length, 0) });
   const tot = stat(allItems);
   const scopeName = o.scope === 'all' ? 'All properties' : (sets[0] ? sets[0].w.name : '');
-  const title = o.comp ? 'Asset report' : 'Maintenance report';
+  const title = o.comp ? 'Asset report' : o.loc ? 'Space report' : 'Maintenance report';
   const label = it => (it.c.tag ? `<b>${esc(it.c.tag)}</b> ` : '') + esc(it.c.name);
   let h = `<div class="rhead"><div class="rbrand">Geminus Assets</div><h1>${title}</h1>
-    <div class="rmeta"><b>${esc(o.comp ? (sets[0]?.items[0]?.c.name || R.compName || '') + ' · ' + scopeName : scopeName)}</b><br>Period: ${esc(rangeTxt)} · Generated ${esc(repDay(now))} · Prepared by ${esc(myDisplayName() || '')}</div></div>`;
+    <div class="rmeta"><b>${esc(o.comp ? (sets[0]?.items[0]?.c.name || R.compName || '') + ' · ' + scopeName : o.loc ? (o.locName || 'Space') + ' · ' + scopeName : scopeName)}</b><br>Period: ${esc(rangeTxt)} · Generated ${esc(repDay(now))} · Prepared by ${esc(myDisplayName() || '')}</div></div>`;
   if (inc.summary) {
     h += `<h2>Summary</h2><table><tr><th>${o.scope === 'all' && !o.comp ? 'Property' : ''}</th><th>Assets</th><th>Overdue tasks</th><th>Due in 30 days</th><th>Records</th></tr>`
       + (o.scope === 'all' && !o.comp ? sets.map(p => { const s = stat(p.items); return `<tr><td>${esc(p.w.name)}</td><td>${s.assets}</td><td>${s.over}</td><td>${s.soon}</td><td>${s.recs}</td></tr>`; }).join('') + `<tr><td><b>Total</b></td><td><b>${tot.assets}</b></td><td><b>${tot.over}</b></td><td><b>${tot.soon}</b></td><td><b>${tot.recs}</b></td></tr>`
@@ -1033,18 +1034,19 @@ function reportHtml(R, o) {
 async function renderReports() {
   const o = S.rep ??= REP_DEFAULT();
   S.repData = null;
-  app.innerHTML = `${backLink('#/properties', ['#/dashboard', '#/c/'])}<div class="pagehead"><h2>Reports</h2></div>` + skeleton(3);
+  app.innerHTML = `${backLink('#/properties', ['#/dashboard', '#/c/', '#/l/'])}<div class="pagehead"><h2>Reports</h2></div>` + skeleton(3);
   const tn = await sb.from('component_types').select('name');
   const typeNames = [...new Set((tn.data || []).map(x => x.name))].sort(natCmp);
   if (!location.hash.startsWith('#/reports')) return;
   const $ = id => document.getElementById(id);
   const chk = (id, label, on, sub) => `<label class="achk" ${sub ? 'style="margin-left:22px"' : ''}><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
   app.innerHTML = `
-    ${backLink('#/properties', ['#/dashboard', '#/c/'])}<div class="pagehead noprint"><h2>Reports</h2></div>
+    ${backLink('#/properties', ['#/dashboard', '#/c/', '#/l/'])}<div class="pagehead noprint"><h2>Reports</h2></div>
     <div class="noprint">
     <div class="card"><h2>Scope</h2>
       <select id="rscope" aria-label="Property"><option value="all">All properties</option>${S.workspaces.map(w => `<option value="${w.id}" ${w.id === o.scope ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
       ${o.comp ? `<div class="chips" style="margin-top:10px"><button type="button" class="chip" id="rcomp" aria-pressed="true">Only asset: ${esc(o.compName || 'selected')} ✕</button></div>` : ''}
+      ${o.loc ? `<div class="chips" style="margin-top:10px"><button type="button" class="chip" id="rloc" aria-pressed="true">Only space: ${esc(o.locName || 'selected')} ✕</button></div>` : ''}
     </div>
     <div class="card"><h2>Period (for records)</h2>
       <div class="chips" id="rrange">${[['30', '30 days'], ['90', '90 days'], ['year', '12 months'], ['all', 'All time'], ['custom', 'Custom']].map(([k, l]) => `<button type="button" class="chip" data-r="${k}" aria-pressed="${k === o.range}">${l}</button>`).join('')}</div>
@@ -1087,13 +1089,14 @@ async function renderReports() {
     $('rep').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   pull();
-  $('rscope').onchange = () => { if (o.comp && $('rscope').value !== o.scope) { o.comp = null; o.compName = ''; const c = $('rcomp'); if (c) c.remove(); } pull(); show(); };
+  $('rscope').onchange = () => { if ((o.comp || o.loc) && $('rscope').value !== o.scope) { o.comp = null; o.compName = ''; o.loc = null; o.locName = ''; ['rcomp', 'rloc'].forEach(i => { const c = $(i); if (c) c.remove(); }); } pull(); show(); };
   $('rrange').onclick = e => { const b = e.target.closest('[data-r]'); if (!b) return; o.range = b.dataset.r; $('rrange').querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', x === b)); $('rcustom').classList.toggle('hide', o.range !== 'custom'); pull(); show(); };
   document.querySelectorAll('.noprint input,.noprint select').forEach(el => { if (el.id !== 'rscope') el.addEventListener('change', () => { pull(); show(); }); });
+  if ($('rloc')) $('rloc').onclick = () => { o.loc = null; o.locName = ''; $('rloc').remove(); pull(); show(); };
   if ($('rcomp')) $('rcomp').onclick = () => { o.comp = null; o.compName = ''; $('rcomp').remove(); pull(); show(); };
   $('rbuild').onclick = build;
   $('rpdf').onclick = () => {
-    const prev = document.title, nm = (o.comp ? (o.compName || 'Asset') : (o.scope === 'all' ? 'All properties' : (S.workspaces.find(w => w.id === o.scope)?.name || 'Property')));
+    const prev = document.title, nm = (o.comp ? (o.compName || 'Asset') : o.loc ? (o.locName || 'Space') : (o.scope === 'all' ? 'All properties' : (S.workspaces.find(w => w.id === o.scope)?.name || 'Property')));
     document.title = `Report - ${nm} - ${dayKey(new Date())}`;
     const back = () => { document.title = prev; window.removeEventListener('afterprint', back); };
     window.addEventListener('afterprint', back); window.print(); setTimeout(back, 60000);
@@ -1110,7 +1113,7 @@ function backLink(def, allow = []) {
   const p = S.prevHash || '', cur = location.hash;
   const hit = p !== cur && allow.find(a => p === a || (a.endsWith('/') && a !== '#/' && p.startsWith(a)));
   const href = hit ? p : def;
-  const label = href.startsWith('#/c/') ? 'Asset' : href.startsWith('#/job/') ? 'Job' : (HASH_NAMES[href] || 'Back');
+  const label = href.startsWith('#/c/') ? 'Asset' : href.startsWith('#/l/') ? 'Space' : href.startsWith('#/job/') ? 'Job' : (HASH_NAMES[href] || 'Back');
   return `<a class="back noprint" href="${href}">← ${label}</a>`;
 }
 document.getElementById('app').addEventListener('click', e => {
@@ -1125,6 +1128,7 @@ async function route() {
   if (h !== S.curHash) { S.prevHash = S.curHash || ''; S.curHash = h; }
   let m;
   if ((m = h.match(/^#\/c\/([0-9a-f-]{36})$/i))) return renderComponent(m[1]);
+  if ((m = h.match(/^#\/l\/([0-9a-f-]{36})$/i))) return renderSpace(m[1].toLowerCase());
   if ((m = h.match(/^#\/join\/([^/]+)$/))) return renderInvite(decodeURIComponent(m[1]));
   if (h === '#/profile') return renderProfile();
   if (h === '#/batch') return renderBatch();
@@ -1405,8 +1409,8 @@ function renderComponentForm(c, seed) {
   let locId = dr ? (locById(dr.loc) ? dr.loc : '') : (c?.location_id || seed?.location_id || (last && locById(last.loc) ? last.loc : ''));
   const custom = { ...(dr ? dr.custom : (c?.custom || seed?.custom || {})) };
   app.innerHTML = `
-    ${editing ? backLink('#/c/' + c.id) : seed ? backLink('#/c/' + seed.id) : ''}
-    <div class="pagehead"><h2>${editing ? 'Edit component' : seed ? 'Add another' : 'New component'}</h2></div>
+    ${editing ? backLink('#/c/' + c.id) : seed ? (seed.id ? backLink('#/c/' + seed.id) : backLink(location.hash)) : ''}
+    <div class="pagehead"><h2>${editing ? 'Edit component' : seed && seed.id ? 'Add another' : 'New component'}</h2></div>
     ${migrationBanner()}
     ${dr ? '<div class="card" id="drbanner" style="display:flex;align-items:center;justify-content:space-between;gap:10px"><span>Restored your unsaved entry.</span><button class="sec sm" id="drdiscard" type="button">Discard</button></div>' : ''}
     <div class="card">
@@ -1680,6 +1684,76 @@ async function renderDue() {
     ${later ? `<p class="mut" style="text-align:center">${later} more task${later === 1 ? '' : 's'} due later than 30 days.</p>` : ''}`;
 }
 
+// ====== Space page (a room, floor or building and the assets inside it) ======
+function spaceUrl(id) { return appBase() + '#/l/' + id; }
+function locSubtreeIds(id) {
+  const ids = new Set([id]); let grew = true;
+  while (grew) { grew = false; S.locations.forEach(l => { if (l.parent_id && ids.has(l.parent_id) && !ids.has(l.id)) { ids.add(l.id); grew = true; } }); }
+  return ids;
+}
+async function renderSpace(id, afterJoin = false) {
+  document.body.classList.remove('sheet-open', 'has-logbar');
+  app.innerHTML = backLink('#/', ['#/setup', '#/due', '#/dashboard', '#/reports']) + skeleton(3);
+  const { data: l, error } = await sb.from('locations').select('*').eq('id', id).maybeSingle();
+  if (error || !l) return renderJoinPrompt(id, afterJoin ? 'That join code is for a different workspace than this space.' : '', 'space');
+  if (l.workspace_id !== S.ws.id) {
+    S.ws = S.workspaces.find(w => w.id === l.workspace_id) || S.ws;
+    wsSelect.value = S.ws.id; lastWs.set(S.ws.id); await loadMembers();
+  }
+  await loadMeta(); await loadTasks();
+  updateTabs();
+  if (location.hash !== '#/l/' + id) return;
+  const idList = [...locSubtreeIds(id)]; let comps = [];
+  for (let i = 0; i < idList.length; i += 80) {
+    const r = await fetchAll(() => sb.from('components').select('*').in('location_id', idList.slice(i, i + 80)).order('id'));
+    if (r.error) { app.innerHTML = backLink('#/') + `<div class="card"><div class="err">${esc(friendlyErr(r.error.message))}</div></div>`; return; }
+    comps = comps.concat(r.data || []);
+  }
+  const rows = comps.map(c => {
+    const tasks = S.taskError ? [] : tasksFor(c).out.map(r => taskState(c, r));
+    return { c, worst: tasks.length ? Math.min(...tasks.map(t => t.days)) : null, tn: c.type_id ? (typeById(c.type_id)?.name || '') : (c.category || '') };
+  });
+  const over = rows.filter(r => r.worst !== null && r.worst < 0).length;
+  const base = locPath(id), multi = idList.length > 1;
+  const item = r => `<a class="item" href="#/c/${r.c.id}"><div class="t"><b>${r.c.tag ? `<span class="tag line" style="font-weight:700">${esc(r.c.tag)}</span> ` : ''}${esc(r.c.name)}</b><span class="mut">${esc(r.tn)}</span></div>${r.worst !== null && r.worst <= 7 ? dueChip(r.worst) : ''}</a>`;
+  const canAdd = true;
+  app.innerHTML = `
+    ${backLink('#/', ['#/setup', '#/due', '#/dashboard', '#/reports'])}
+    <div class="card">
+      <h2 class="big">${esc(l.name)}</h2>
+      <div class="mut">${l.kind ? `<span class="tag">${esc(LOC_KIND[l.kind] || l.kind)}</span>` : ''}${esc(base)}</div>
+      <div class="kvs"><div class="kv"><span>Assets</span><b>${rows.length}</b></div><div class="kv"><span>Overdue</span><b>${over}</b></div>${multi ? `<div class="kv"><span>Places inside</span><b>${idList.length - 1}</b></div>` : ''}</div>
+    </div>
+    <div class="row" style="flex-wrap:wrap;margin-bottom:12px">${canAdd ? '<button id="sadd">+ Add asset here</button>' : ''}<button class="sec" id="scopy">Copy link for NFC tag</button><button class="sec" id="srep">Report for this space</button></div>
+    ${rows.length > 8 ? '<input id="sq" type="search" placeholder="Search assets here…" style="margin-bottom:12px">' : ''}
+    <div id="slist"></div>`;
+  const draw = () => {
+    const q = (document.getElementById('sq')?.value || '').trim().toLowerCase();
+    const shown = rows.filter(r => !q || (r.c.name + ' ' + (r.c.tag || '') + ' ' + r.tn).toLowerCase().includes(q))
+      .sort((a, b) => ((a.worst ?? 999) < 0 ? 0 : 1) - ((b.worst ?? 999) < 0 ? 0 : 1) || natCmp(a.c.name, b.c.name));
+    let h = '';
+    if (!rows.length) h = '<div class="card empty"><h2>No assets here yet</h2><p>Tap Add asset here to create the first one in this place.</p></div>';
+    else if (!shown.length) h = '<div class="card mut" style="text-align:center">No assets match.</div>';
+    else if (!multi) h = shown.map(item).join('');
+    else {
+      const groups = {};
+      shown.forEach(r => { const p = r.c.location_id === id ? '' : locPath(r.c.location_id).slice(base.length + 3); (groups[p] ??= []).push(r); });
+      h = Object.keys(groups).sort((a, b) => (!!a - !!b) || natCmp(a, b)).map(g => `<h3 style="margin:16px 0 8px;font-size:12px;letter-spacing:.14em;text-transform:uppercase">${g ? esc(g) : 'In this place'} (${groups[g].length})</h3>${groups[g].map(item).join('')}`).join('');
+    }
+    document.getElementById('slist').innerHTML = h;
+  };
+  draw();
+  const sq = document.getElementById('sq'); if (sq) sq.oninput = draw;
+  const sadd = document.getElementById('sadd');
+  if (sadd) sadd.onclick = () => { const d = newDefaults.get(); renderComponentForm(null, { location_id: id, type_id: d && typeById(d.type) ? d.type : undefined }); };
+  document.getElementById('scopy').onclick = async () => {
+    const u = spaceUrl(id);
+    try { await navigator.clipboard.writeText(u); toast('Space link copied. Only signed-in team members can open it.'); }
+    catch { prompt('Copy this space link:', u); }
+  };
+  document.getElementById('srep').onclick = () => { S.rep = { ...REP_DEFAULT(), scope: l.workspace_id, loc: id, locName: l.name, range: '90', auto: true }; location.hash = '#/reports'; };
+}
+
 async function renderComponent(id, afterJoin = false) {
   document.body.classList.remove('sheet-open');
   app.innerHTML = skeleton(3);
@@ -1913,12 +1987,12 @@ async function renderInvite(code) {
   });
 }
 
-function renderJoinPrompt(id, msg) {
+function renderJoinPrompt(id, msg, kind = 'component') {
   app.innerHTML = `
     <div class="card">
       <h2>You are not part of this workspace</h2>
-      <p>Please enter the join code to join this workspace and open this component.</p>
-      <p class="mut">Ask a teammate for the code. If this component was deleted, the code won't help.</p>
+      <p>Please enter the join code to join this workspace and open this ${kind === 'space' ? 'space' : 'component'}.</p>
+      <p class="mut">Ask a teammate for the code. If this ${kind === 'space' ? 'space' : 'component'} was deleted, the code won't help.</p>
       <label for="jc">Join code</label>
       <input id="jc" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false">
       <div class="err" id="err">${esc(msg)}</div>
@@ -1936,7 +2010,7 @@ function renderJoinPrompt(id, msg) {
     const { error } = await sb.rpc('join_workspace', { p_code: code });
     if (error) return setErr(error.message);
     await loadWorkspaces();
-    renderComponent(id, true);
+    kind === 'space' ? renderSpace(id, true) : renderComponent(id, true);
   });
 }
 
@@ -1981,7 +2055,7 @@ function renderSetup() {
         <div class="row"><button id="lsave">Save</button><button class="sec" id="lcancel">Cancel</button>${ed.id && owner ? '<button class="bad" id="ldel">Delete</button>' : ''}</div>
       </div>` : ''}
       ${locTree().map(l => `<div class="trow" style="padding-left:${l.depth * 18}px"><span class="nm">${l.depth ? '└ ' : ''}${esc(l.name)}${l.kind ? ` <span class="mut">· ${LOC_KIND[l.kind]}</span>` : ''}</span>
-        <button class="sec sm" data-sub="${l.id}">+ Sub</button><button class="sec sm" data-edit="${l.id}">Edit</button></div>`).join('') || '<div class="mut">No locations yet.</div>'}
+        <button class="sec sm" data-open="${l.id}">Open</button><button class="sec sm" data-sub="${l.id}">+ Sub</button><button class="sec sm" data-edit="${l.id}">Edit</button></div>`).join('') || '<div class="mut">No locations yet.</div>'}
       ${S.bulk ? bulkPanel() : ''}
       ${ed || S.bulk ? '' : '<div class="row" style="margin-top:12px;flex-wrap:wrap"><button id="ladd">+ Add location</button><button class="sec" id="blist">Add many</button><button class="sec" id="bfloors">Build floors &amp; rooms</button></div>'}
     </div>`;
@@ -1997,6 +2071,7 @@ function renderSetup() {
   const bf = $('bfloors'); if (bf) bf.onclick = () => { S.bulk = 'floors'; S.bulkOver = {}; S.bulkSkip = {}; S.bulkEnd = ''; renderSetup(); };
   if (S.bulk) wireBulk();
   const lad = $('ladd'); if (lad) lad.onclick = () => { S.locEdit = { id: null, parent_id: '' }; S.bulk = null; renderSetup(); };
+  app.querySelectorAll('[data-open]').forEach(b => b.onclick = () => { location.hash = '#/l/' + b.dataset.open; });
   app.querySelectorAll('[data-sub]').forEach(b => b.onclick = () => { S.bulk = null; S.locEdit = { id: null, parent_id: b.dataset.sub }; renderSetup(); $('ln')?.focus(); });
   app.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => {
     const l = locById(b.dataset.edit); S.locEdit = { id: l.id, parent_id: l.parent_id || '' }; renderSetup(); $('ln')?.focus();
