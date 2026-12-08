@@ -953,7 +953,10 @@ async function gatherReport(o) {
       S.components = cr.data;
       const locIds = o.loc ? locSubtreeIds(o.loc) : null;
       const comps = o.comp ? cr.data.filter(c => c.id === o.comp) : locIds ? cr.data.filter(c => locIds.has(c.location_id)) : cr.data;
-      const rr = await fetchAll(() => { let q = sb.from('records').select('id,component_id,type,description,performed_at,performed_by,author_name').eq('workspace_id', w.id); if (from) q = q.gte('performed_at', from.toISOString()); if (to) q = q.lte('performed_at', to.toISOString()); return q.order('id'); });
+      let recCols = 'id,component_id,type,description,performed_at,performed_by,author_name,done_by';
+      const recQuery = () => { let q = sb.from('records').select(recCols).eq('workspace_id', w.id); if (from) q = q.gte('performed_at', from.toISOString()); if (to) q = q.lte('performed_at', to.toISOString()); return q.order('id'); };
+      let rr = await fetchAll(recQuery);
+      if (rr.error && /done_by/i.test(rr.error.message)) { recCols = recCols.replace(',done_by', ''); rr = await fetchAll(recQuery); }   // doneby.sql not run yet
       if (rr.error) throw new Error(rr.error.message);
       const by = {}; rr.data.forEach(r => (by[r.component_id] ??= []).push(r));
       const taskError = S.taskError;
@@ -1021,7 +1024,7 @@ function reportHtml(R, o) {
           h += ts.length ? `<table><tr><th>Recurring task</th><th>Every</th><th>Last done</th><th>Next due</th></tr>${ts.map(t => `<tr><td>${esc(t.title)}</td><td>${t.every} d</td><td>${t.last ? esc(repDay(t.last)) : 'Never'}</td><td>${t.days < 0 ? `<span class="ov">Overdue ${-t.days} d</span>` : esc(repDay(t.due)) + ` (in ${t.days} d)`}</td></tr>`).join('')}</table>` : '<div class="rmut">No recurring tasks.</div>';
         }
         if (inc.logs) {
-          h += it.recs.length ? `<table><tr><th>Date</th><th>Type</th><th>Description</th>${inc.author ? '<th>By</th>' : ''}</tr>${it.recs.map(r => `<tr><td>${esc(repDay(r.performed_at))}</td><td>${esc(r.type || '')}</td><td>${esc(r.description || '')}</td>${inc.author ? `<td>${esc(r.who)}</td>` : ''}</tr>`).join('')}</table>` : '<div class="rmut">No records in this period.</div>';
+          h += it.recs.length ? `<table><tr><th>Date</th><th>Type</th><th>Description</th>${inc.author ? '<th>By</th>' : ''}</tr>${it.recs.map(r => `<tr><td>${esc(repDay(r.performed_at))}</td><td>${esc(r.type || '')}</td><td>${esc(r.description || '')}</td>${inc.author ? `<td>${r.done_by ? `${esc(r.done_by)} <span class="rmut">(logged by ${esc(r.who)})</span>` : esc(r.who)}</td>` : ''}</tr>`).join('')}</table>` : '<div class="rmut">No records in this period.</div>';
         }
         h += '</div>';
       });
@@ -1754,6 +1757,7 @@ async function renderSpace(id, afterJoin = false) {
   document.getElementById('srep').onclick = () => { S.rep = { ...REP_DEFAULT(), scope: l.workspace_id, loc: id, locName: l.name, range: '90', auto: true }; location.hash = '#/reports'; };
 }
 
+const recentDoneBy = () => { try { const v = JSON.parse(localStorage.getItem('mqr_doneby') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
 async function renderComponent(id, afterJoin = false) {
   document.body.classList.remove('sheet-open');
   app.innerHTML = skeleton(3);
@@ -1821,6 +1825,10 @@ async function renderComponent(id, afterJoin = false) {
       <div id="logfor"></div>
       <div id="typewrap"><label>Type</label>
         <div class="chips" id="chips">${REC_TYPES.map(t => `<button type="button" class="chip" aria-pressed="${t === 'Service'}" data-t="${t}">${t}</button>`).join('')}</div></div>
+      <div id="dbwrap"><label for="rdb">Done by</label>
+        <input id="rdb" value="${esc(myDisplayName() || '')}" placeholder="Your name, or the contractor's" autocomplete="off" list="dbl">
+        <datalist id="dbl">${[...new Set([...(recs || []).map(r => r.done_by), ...recentDoneBy()].filter(Boolean))].slice(0, 12).map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+        <p class="mut" style="margin:6px 0 0;font-size:12px">Change this if a contractor did the work. Your name is still saved as who logged it.</p></div>
       <label for="rd" id="rdlabel">What was done *</label>
       <div class="chips" id="qchips" style="margin-bottom:8px">${quickNotes(c.type_id).map(q => `<button type="button" class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
       <textarea id="rd" placeholder="Describe the work, parts used, readings…">${esc(drafts.get('mqr_draftlog_' + id)?.text || '')}</textarea>
@@ -1832,7 +1840,7 @@ async function renderComponent(id, afterJoin = false) {
       <div class="tl">
       ${(recs || []).map(r => `
         <div class="rec"><span class="tag">${esc(r.type)}</span>
-          <span class="mut meta">${fmt(r.performed_at)} · ${esc(S.members[r.performed_by]?.display_name || r.author_name || 'former member')}</span>
+          <span class="mut meta">${fmt(r.performed_at)} · ${r.done_by ? `Done by ${esc(r.done_by)} · logged by ${esc(S.members[r.performed_by]?.display_name || r.author_name || 'former member')}` : esc(S.members[r.performed_by]?.display_name || r.author_name || 'former member')}</span>
           <div>${esc(r.description).replace(/\n/g, '<br>')}</div>
           ${(r.performed_by === S.user.id || isOwner) ? `<button class="sec sm noprint" data-del="${r.id}" style="margin-top:8px">Delete</button>` : ''}
         </div>`).join('') || '<div class="mut">No records yet. Log the first one above.</div>'}
@@ -1861,7 +1869,7 @@ async function renderComponent(id, afterJoin = false) {
   if (S.noteFor && S.noteFor.cid === id) {
     noteMode = S.noteFor; S.noteFor = null;
     document.getElementById('sheettitle').textContent = 'Add a note';
-    document.getElementById('typewrap').classList.add('hide');
+    document.getElementById('typewrap').classList.add('hide'); document.getElementById('dbwrap').classList.add('hide');
     document.getElementById('rdlabel').textContent = 'Note for: ' + noteMode.title;
     document.getElementById('rd').placeholder = 'Parts used, readings, anything to remember…';
     document.getElementById('addrec').textContent = 'Save note';
@@ -1876,9 +1884,13 @@ async function renderComponent(id, afterJoin = false) {
       if (ne) return setErr(ne.message);
       drafts.del('mqr_draftlog_' + id); S.flash = true; toast('Note added'); return renderComponent(id);
     }
+    const me = (myDisplayName() || '').trim().toLowerCase(), by = document.getElementById('rdb').value.trim();
+    const doneBy = by && by.toLowerCase() !== me ? by : null;       // empty or your own name means you did it
+    if (doneBy && doneBy.length > 80) return setErr('Done by must be 80 characters or fewer');
     const { error } = await sb.from('records').insert({
-      component_id: c.id, workspace_id: c.workspace_id, type: recType, description, ...(logTask ? { task_id: logTask.eff.id } : {}) });
-    if (error) return setErr(error.message);
+      component_id: c.id, workspace_id: c.workspace_id, type: recType, description, ...(doneBy ? { done_by: doneBy } : {}), ...(logTask ? { task_id: logTask.eff.id } : {}) });
+    if (error) return setErr(/done_by/i.test(error.message) ? 'Run doneby.sql in Supabase once to save "Done by", or set it back to your own name.' : error.message);
+    if (doneBy) { try { const r = recentDoneBy().filter(n => n.toLowerCase() !== doneBy.toLowerCase()); localStorage.setItem('mqr_doneby', JSON.stringify([doneBy, ...r].slice(0, 12))); } catch (e) {} }
     drafts.del('mqr_draftlog_' + id); S.flash = true; toast('Record added'); renderComponent(id);
   });
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
